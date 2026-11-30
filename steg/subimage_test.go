@@ -66,8 +66,9 @@ var subImageCases = []struct {
 	{"small_1bit_3ch", 256, 256, image.Rect(64, 64, 192, 192), 1, 3, 64},
 	// 320×363 px × 3 bits = 43560 B capacity ≈ 14 chunks of 3072 B.
 	{"multichunk_1bit_3ch", 512, 512, image.Rect(100, 37, 420, 400), 1, 3, 20000},
-	// 300×250 px × 4 bits = 37500 B capacity ≈ 9 chunks of 4096 B.
-	{"multichunk_2bit_2ch", 400, 400, image.Rect(50, 120, 350, 370), 2, 2, 30000},
+	// 300×250 px × 4 bits = 37500 B, about 18700 B per group in the grouped
+	// layout ≈ 4 chunks of 4096 B.
+	{"multichunk_2bit_2ch", 400, 400, image.Rect(50, 120, 350, 370), 2, 2, 15000},
 }
 
 func subImagePayload(n int) []byte {

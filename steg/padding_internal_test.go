@@ -99,7 +99,7 @@ var (
 	encoders = []struct {
 		name string
 		fn   encodeFn
-	}{{"Encode", Encode}, {"EncodeParallel", EncodeParallel}}
+	}{{"EncodeFull", EncodeFull}, {"EncodeFullParallel", EncodeFullParallel}}
 	decoders = []struct {
 		name string
 		fn   decodeFn
@@ -137,7 +137,7 @@ func TestBoundedPaddingRoundTrip(t *testing.T) {
 		{"13x13_3ch_1bpc", 13, 13, 1, 3},
 	} {
 		base := noisyRGBA(cfg.w, cfg.h, 99)
-		capacity := CapacityBytes(base, cfg.bitsPerChannel, cfg.channels)
+		capacity := FullCapacityBytes(base, cfg.bitsPerChannel, cfg.channels)
 		require.Positive(t, capacity)
 
 		sizes := []int{0, 7, 10, 60, 61, 508, 509, 4092, 4093, 8188, 8189, capacity}
@@ -251,7 +251,7 @@ func TestBoundedPaddingWrongPassword(t *testing.T) {
 // payload size. It shares every step with Encode except the block length.
 func encodeFullFill(t *testing.T, m draw.Image, pass, payload []byte, bpc, ch int) {
 	t.Helper()
-	capacity := CapacityBytes(m, bpc, ch)
+	capacity := FullCapacityBytes(m, bpc, ch)
 	padded := make([]byte, capacity+4)
 	binary.LittleEndian.PutUint32(padded, uint32(len(payload)))
 	copy(padded[4:], payload)
@@ -280,7 +280,7 @@ func TestFullFillImagesStillDecode(t *testing.T) {
 		base := noisyRGBA(300, 300, 4)
 		m := cloneRGBA(base)
 		encodeFullFill(t, m, pass, payload, cfg.bpc, cfg.ch)
-		require.Equal(t, CapacityBytes(m, cfg.bpc, cfg.ch)+4, containerLength(t, m, pass, cfg.bpc, cfg.ch))
+		require.Equal(t, FullCapacityBytes(m, cfg.bpc, cfg.ch)+4, containerLength(t, m, pass, cfg.bpc, cfg.ch))
 		for _, dec := range decoders {
 			got, err := dec.fn(m, pass, cfg.bpc, cfg.ch)
 			require.NoError(t, err, "%s %d bpc %d ch", dec.name, cfg.bpc, cfg.ch)

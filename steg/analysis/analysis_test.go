@@ -67,18 +67,19 @@ func cloneRGBA(src *image.RGBA) *image.RGBA {
 	return dst
 }
 
-// encodeWith returns a copy of src encoded by steg.Encode with a random
+// encodeWith returns a copy of src encoded by steg.EncodeFull with a random
 // payload of payloadLen bytes (payloadLen < 0 means the carrier's full
-// capacity for the settings).
+// capacity for the settings). The full layout is used so that "full capacity"
+// means every pixel; the grouped layout writes at most half of them.
 func encodeWith(t testing.TB, src *image.RGBA, payloadLen, bitsPerChannel, channels int) *image.RGBA {
 	t.Helper()
 	dst := cloneRGBA(src)
 	if payloadLen < 0 {
-		payloadLen = steg.CapacityBytes(dst, bitsPerChannel, channels)
+		payloadLen = steg.FullCapacityBytes(dst, bitsPerChannel, channels)
 	}
 	payload := make([]byte, payloadLen)
 	rand.New(rand.NewSource(3)).Read(payload)
-	require.NoError(t, steg.Encode(dst, []byte("detectpass"), bytes.NewReader(payload), bitsPerChannel, channels))
+	require.NoError(t, steg.EncodeFull(dst, []byte("detectpass"), bytes.NewReader(payload), bitsPerChannel, channels))
 	return dst
 }
 

@@ -15,7 +15,7 @@
 //	replacement  simulated LSB replacement: bit 0 := message bit
 //	matching     simulated LSB matching: ±1 at random when bit 0 differs
 //	             (only up at 0, only down at 255); what steg encode does
-//	tool         the real steg.Encode with 1 channel × 1 bit, payload sized so
+//	tool         the real steg.EncodeFull (full layout) with 1 channel × 1 bit, payload sized so
 //	             the padded block gives the rate closest to the requested one
 //
 // The simulated methods choose round(rate × N) distinct pixels uniformly at
@@ -483,7 +483,7 @@ func printReport(out io.Writer, cfg config, rep *report, ok []*imageOut) {
 		analysis.ChiSquareSuspiciousP, analysis.RSSuspiciousAsymmetry)
 	fmt.Fprintf(out, "seeds:     all derived from -seed %d (selection, embedding per image/method/rate, splits, ensembles)\n", cfg.seed)
 	if slices.Contains(cfg.methods, methodTool) {
-		fmt.Fprintf(out, "note:      the tool method runs steg.Encode, whose salt and ±1 directions come from crypto/rand: its rows are NOT reproducible\n")
+		fmt.Fprintf(out, "note:      the tool method runs steg.EncodeFull, whose salt and ±1 directions come from crypto/rand: its rows are NOT reproducible\n")
 	}
 
 	fmt.Fprintf(out, "\nP_E = (P_FA + P_MD)/2 on the test half, mean ± std over splits; 0.5 = detector is guessing.\n")

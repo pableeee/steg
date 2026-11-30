@@ -37,7 +37,15 @@ var (
 	encodeCmd = &cobra.Command{
 		Use:   "encode",
 		Short: "Encodes inputfile into the provided image",
-		Long:  "Encodes inputfile into the provided image",
+		Long: `Encodes inputfile into the provided image.
+
+By default the payload goes to one of two disjoint pixel groups, chosen at
+random, and can be up to about half the carrier's capacity. --decoy-input adds
+a second payload, the decoy, in the other group under its own password: each
+password decodes only its own payload, and nothing in the image shows that a
+second one exists. --full spends the whole carrier on a single payload instead
+(about twice the capacity, no room for a decoy). steg decode reads every
+layout without extra flags.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true // flags parsed: errors from here on are not usage errors
 			return runEncode()
@@ -49,9 +57,12 @@ var (
 		inputMessage,
 		outputImage,
 		key,
+		decoyInput,
+		decoyKey,
 		authKey,
 		to,
 		toGithub string
+		full bool
 	}{}
 
 	decodeCmd = &cobra.Command{
@@ -119,8 +130,14 @@ func init() {
 	encodeCmd.Flags().BoolVarP(&parallel, "parallel", "P", false, "use parallel encode")
 	encodeCmd.Flags().IntVarP(&bitsPerChannel, "bits-per-channel", "b", 1, "number of LSBs to use per color channel (1-8)")
 	encodeCmd.Flags().IntVarP(&channels, "channels", "c", 3, "number of color channels to use: 1=R, 2=R+G, 3=R+G+B")
+	encodeCmd.Flags().BoolVar(&encoderFlags.full, "full", false,
+		"use the whole carrier for one payload (about twice the capacity, no decoy possible)")
+	encodeCmd.Flags().StringVar(&encoderFlags.decoyInput, "decoy-input", "",
+		"decoy payload, hidden under its own password next to the main payload")
+	encodeCmd.Flags().StringVar(&encoderFlags.decoyKey, "decoy-password", "",
+		"passphrase for the decoy payload (default: STEG_DECOY_PASSWORD or a prompt)")
 	encodeCmd.Flags().StringVar(&encoderFlags.authKey, "auth-key", "",
-		"sender's ssh-ed25519 private key: add a deniable sender tag (needs --to or --to-github)")
+		"sender's ssh-ed25519 private key: add a deniable sender tag to the main payload (needs --to or --to-github)")
 	encodeCmd.Flags().StringVar(&encoderFlags.to, "to", "",
 		"file with the recipient's ssh-ed25519 public key (authorized_keys format, exactly one ed25519 key)")
 	encodeCmd.Flags().StringVar(&encoderFlags.toGithub, "to-github", "",
@@ -184,18 +201,32 @@ func init() {
 // the machine through the process table and is recorded in shell history, so
 // the prompt is the safer default when the terminal is interactive.
 func resolvePassword(flagValue string, confirm bool) ([]byte, error) {
+	return resolveSecret(flagValue, "STEG_PASSWORD", "--password", "Password", confirm)
+}
+
+// resolveDecoyPassword is resolvePassword for the decoy layer:
+// --decoy-password, then STEG_DECOY_PASSWORD, then a prompt.
+func resolveDecoyPassword(flagValue string) ([]byte, error) {
+	return resolveSecret(flagValue, "STEG_DECOY_PASSWORD", "--decoy-password", "Decoy password", true)
+}
+
+// resolveSecret is the shared logic of resolvePassword and
+// resolveDecoyPassword: flag, then environment variable, then a prompt
+// labelled label (with confirmation if confirm).
+func resolveSecret(flagValue, envName, flagName, label string, confirm bool) ([]byte, error) {
 	if flagValue != "" {
 		return []byte(flagValue), nil
 	}
-	if env := os.Getenv("STEG_PASSWORD"); env != "" {
+	if env := os.Getenv(envName); env != "" {
 		return []byte(env), nil
 	}
 	if !term.IsTerminal(int(syscall.Stdin)) {
 		return nil, fmt.Errorf(
-			"no password provided: pass --password, set STEG_PASSWORD, or run on a terminal")
+			"no %s provided: pass %s, set %s, or run on a terminal",
+			strings.ToLower(label), flagName, envName)
 	}
 
-	fmt.Fprint(os.Stderr, "Password: ")
+	fmt.Fprintf(os.Stderr, "%s: ", label)
 	pass, err := term.ReadPassword(int(syscall.Stdin))
 	fmt.Fprintln(os.Stderr)
 	if err != nil {
@@ -206,7 +237,7 @@ func resolvePassword(flagValue string, confirm bool) ([]byte, error) {
 	}
 
 	if confirm {
-		fmt.Fprint(os.Stderr, "Confirm password: ")
+		fmt.Fprintf(os.Stderr, "Confirm %s: ", strings.ToLower(label))
 		again, err := term.ReadPassword(int(syscall.Stdin))
 		fmt.Fprintln(os.Stderr)
 		if err != nil {
@@ -373,14 +404,22 @@ func createTempSibling(path string, perm os.FileMode) (*os.File, error) {
 	return nil, fmt.Errorf("unable to create temporary file next to %s", path)
 }
 
+// layerCheck is one payload the written image must decode to under pass. With
+// auth, that payload must also carry the sender tag for auth's recipient.
+type layerCheck struct {
+	name          string
+	pass, payload []byte
+	auth          *steg.SenderAuth
+}
+
 // writeVerified writes img to outPath only after proving that the written
-// file decodes back to payload. The image goes to a temporary sibling first;
-// it is re-read through decodeFromFile and compared byte for byte, and only
-// then renamed onto outPath. On any failure the temporary file is removed and
-// a pre-existing file at outPath is left untouched. With auth, the written
-// file must also carry the sender tag for auth's recipient.
-func writeVerified(outPath string, img image.Image, pass, payload []byte, bpc, ch int, par bool,
-	auth *steg.SenderAuth) (err error) {
+// file decodes back to every expected payload (the main one and, with a
+// decoy, the decoy too), with the sender tag where a check asks for one. The
+// image goes to a temporary sibling first; it is re-read through
+// decodeFromFile and compared byte for byte, and only then renamed onto
+// outPath. On any failure the temporary file is removed and a pre-existing
+// file at outPath is left untouched.
+func writeVerified(outPath string, img image.Image, checks []layerCheck, bpc, ch int, par bool) (err error) {
 	tmp, err := createTempSibling(outPath, 0666)
 	if err != nil {
 		return fmt.Errorf("unable to create output file: %w", err)
@@ -404,25 +443,27 @@ func writeVerified(outPath string, img image.Image, pass, payload []byte, bpc, c
 		return fmt.Errorf("unable to write output image: %w", err)
 	}
 
-	var v steg.Verifier
-	if auth != nil {
-		v = auth
-	}
-	got, index, derr := decodeFromFile(tmpName, pass, bpc, ch, par, v)
-	if derr != nil {
-		err = fmt.Errorf("verification failed: the written image does not decode (%v); "+
-			"output not written", derr)
-		return err
-	}
-	if !bytes.Equal(got, payload) {
-		err = fmt.Errorf("verification failed: the written image decodes to different data; " +
-			"output not written")
-		return err
-	}
-	if auth != nil && index != 0 {
-		err = fmt.Errorf("verification failed: the written image does not carry the sender tag; " +
-			"output not written")
-		return err
+	for _, c := range checks {
+		var v steg.Verifier
+		if c.auth != nil {
+			v = c.auth
+		}
+		got, index, derr := decodeFromFile(tmpName, c.pass, bpc, ch, par, v)
+		if derr != nil {
+			err = fmt.Errorf("verification failed: the written image does not decode the %s (%v); "+
+				"output not written", c.name, derr)
+			return err
+		}
+		if !bytes.Equal(got, c.payload) {
+			err = fmt.Errorf("verification failed: the written image decodes the %s to different data; "+
+				"output not written", c.name)
+			return err
+		}
+		if c.auth != nil && index != 0 {
+			err = fmt.Errorf("verification failed: the written image does not carry the sender tag; " +
+				"output not written")
+			return err
+		}
 	}
 
 	if err = os.Rename(tmpName, outPath); err != nil {
@@ -495,6 +536,19 @@ func runEncode() error {
 	if err := checkOutputExt(encoderFlags.outputImage); err != nil {
 		return err
 	}
+	withDecoy := encoderFlags.decoyInput != ""
+	if !withDecoy && encoderFlags.decoyKey != "" {
+		// Without this the decoy password would be silently ignored, and the
+		// user would later reveal a password that decodes nothing.
+		return fmt.Errorf("--decoy-password needs --decoy-input: there is no decoy to protect")
+	}
+	if !withDecoy && os.Getenv("STEG_DECOY_PASSWORD") != "" {
+		fmt.Fprintln(os.Stderr, "warning: STEG_DECOY_PASSWORD is set but --decoy-input is not; no decoy will be written")
+	}
+	if withDecoy && encoderFlags.full {
+		return fmt.Errorf("--full and --decoy-input cannot be combined: " +
+			"the full layout spends the whole carrier on one payload")
+	}
 	if err := checkEncodeAuthFlags(); err != nil {
 		return err
 	}
@@ -516,42 +570,129 @@ func runEncode() error {
 		return err
 	}
 
+	var decoy []byte
+	if withDecoy {
+		if decoy, err = os.ReadFile(encoderFlags.decoyInput); err != nil {
+			return err
+		}
+	}
+
 	// Keys are loaded (and GitHub queried) before the password prompt, so a
-	// missing key or an unknown user fails fast. Check the size first: an
-	// authenticated payload needs room for the tag.
+	// missing key or an unknown user fails fast.
 	auth, err := resolveSenderAuth()
 	if err != nil {
 		return err
 	}
-	if auth != nil {
-		if c := steg.AuthCapacityBytes(src, bitsPerChannel, channels); len(payload) > c {
-			return fmt.Errorf("payload too large to authenticate (%d bytes, capacity %d bytes with the %d-byte sender tag)",
-				len(payload), c, steg.AuthTagSize)
-		}
+
+	// Check sizes before prompting, so the user does not type (and confirm)
+	// one or two passwords for an encode that cannot fit. An authenticated
+	// payload needs room for the tag.
+	if err = checkEncodeSizes(src, payload, decoy, withDecoy, auth != nil); err != nil {
+		return err
 	}
 
 	pass, err := resolvePassword(encoderFlags.key, true)
 	if err != nil {
 		return err
 	}
+	checks := []layerCheck{{name: "payload", pass: pass, payload: payload, auth: auth}}
 
 	cimg := toDrawImage(src)
 	r := bytes.NewReader(payload)
 	switch {
-	case auth != nil && parallel:
-		err = steg.EncodeAuthParallel(cimg, pass, r, bitsPerChannel, channels, *auth)
-	case auth != nil:
-		err = steg.EncodeAuth(cimg, pass, r, bitsPerChannel, channels, *auth)
-	case parallel:
-		err = steg.EncodeParallel(cimg, pass, r, bitsPerChannel, channels)
+	case withDecoy:
+		decoyPass, err := resolveDecoyPassword(encoderFlags.decoyKey)
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(decoyPass, pass) {
+			return fmt.Errorf("the decoy password must differ from the main password")
+		}
+		checks = append(checks, layerCheck{name: "decoy", pass: decoyPass, payload: decoy})
+		dl := steg.Layer{Pass: decoyPass, Payload: decoy}
+		hl := steg.Layer{Pass: pass, Payload: payload}
+		switch {
+		case auth != nil && parallel:
+			err = steg.EncodeLayersAuthParallel(cimg, dl, hl, bitsPerChannel, channels, *auth)
+		case auth != nil:
+			err = steg.EncodeLayersAuth(cimg, dl, hl, bitsPerChannel, channels, *auth)
+		case parallel:
+			err = steg.EncodeLayersParallel(cimg, dl, hl, bitsPerChannel, channels)
+		default:
+			err = steg.EncodeLayers(cimg, dl, hl, bitsPerChannel, channels)
+		}
+		if err != nil {
+			return err
+		}
+	case encoderFlags.full:
+		switch {
+		case auth != nil && parallel:
+			err = steg.EncodeFullAuthParallel(cimg, pass, r, bitsPerChannel, channels, *auth)
+		case auth != nil:
+			err = steg.EncodeFullAuth(cimg, pass, r, bitsPerChannel, channels, *auth)
+		case parallel:
+			err = steg.EncodeFullParallel(cimg, pass, r, bitsPerChannel, channels)
+		default:
+			err = steg.EncodeFull(cimg, pass, r, bitsPerChannel, channels)
+		}
 	default:
-		err = steg.Encode(cimg, pass, r, bitsPerChannel, channels)
+		switch {
+		case auth != nil && parallel:
+			err = steg.EncodeAuthParallel(cimg, pass, r, bitsPerChannel, channels, *auth)
+		case auth != nil:
+			err = steg.EncodeAuth(cimg, pass, r, bitsPerChannel, channels, *auth)
+		case parallel:
+			err = steg.EncodeParallel(cimg, pass, r, bitsPerChannel, channels)
+		default:
+			err = steg.Encode(cimg, pass, r, bitsPerChannel, channels)
+		}
 	}
 	if err != nil {
 		return err
 	}
 
-	return writeVerified(encoderFlags.outputImage, cimg, pass, payload, bitsPerChannel, channels, parallel, auth)
+	return writeVerified(encoderFlags.outputImage, cimg, checks, bitsPerChannel, channels, parallel)
+}
+
+// checkEncodeSizes compares the payload (and the decoy, if any) with the
+// capacity of the layout runEncode will use, from the library's capacity
+// functions rather than by matching error text. When a single payload does not
+// fit a group but fits the whole carrier, the error points to --full. With
+// authenticated set, the main payload (never the decoy) must leave room for
+// the sender tag.
+func checkEncodeSizes(src image.Image, payload, decoy []byte, withDecoy, authenticated bool) error {
+	full := steg.FullCapacityBytes(src, bitsPerChannel, channels)
+	grouped := steg.CapacityBytes(src, bitsPerChannel, channels)
+	if authenticated {
+		full = steg.FullAuthCapacityBytes(src, bitsPerChannel, channels)
+		grouped = steg.AuthCapacityBytes(src, bitsPerChannel, channels)
+	}
+	tooLarge := "payload too large"
+	tagNote := ""
+	if authenticated {
+		tooLarge = "payload too large to authenticate"
+		tagNote = fmt.Sprintf(" with the %d-byte sender tag", steg.AuthTagSize)
+	}
+	if encoderFlags.full {
+		if len(payload) > full {
+			return fmt.Errorf("%s (%d bytes, capacity %d bytes with --full%s)", tooLarge, len(payload), full, tagNote)
+		}
+		return nil
+	}
+	if len(payload) > grouped {
+		err := fmt.Errorf("%s (%d bytes, capacity %d bytes per layer%s)", tooLarge, len(payload), grouped, tagNote)
+		if !withDecoy && len(payload) <= full {
+			return fmt.Errorf("%w; it fits with --full (%d bytes), which uses the whole carrier but leaves no room for a decoy",
+				err, full)
+		}
+		return err
+	}
+	if withDecoy {
+		if c := steg.CapacityBytes(src, bitsPerChannel, channels); len(decoy) > c {
+			return fmt.Errorf("decoy too large (%d bytes, capacity %d bytes per layer)", len(decoy), c)
+		}
+	}
+	return nil
 }
 
 func runDecode() error {
@@ -608,25 +749,30 @@ func runCapacity() error {
 	bpcValues := []int{1, 2, 4, 8}
 	chNames := []string{"1 channel  (R)      ", "2 channels (R+G)    ", "3 channels (R+G+B)  "}
 
-	const col = 15
-	fmt.Printf("%-22s", "")
-	for _, bpc := range bpcValues {
-		label := fmt.Sprintf("%d bits/ch", bpc)
-		fmt.Printf("%*s", col, label)
-	}
-	fmt.Println()
-
-	for ch := 1; ch <= 3; ch++ {
-		fmt.Printf("  %s", chNames[ch-1])
+	table := func(title string, capacity func(w, h, bpc, ch int) int) {
+		const col = 15
+		fmt.Println(title)
+		fmt.Printf("%-22s", "")
 		for _, bpc := range bpcValues {
-			cap := steg.CapacityForDims(w, h, bpc, ch)
-			fmt.Printf("%*s", col, humanBytes(cap))
+			label := fmt.Sprintf("%d bits/ch", bpc)
+			fmt.Printf("%*s", col, label)
+		}
+		fmt.Println()
+		for ch := 1; ch <= 3; ch++ {
+			fmt.Printf("  %s", chNames[ch-1])
+			for _, bpc := range bpcValues {
+				fmt.Printf("%*s", col, humanBytes(capacity(w, h, bpc, ch)))
+			}
+			fmt.Println()
 		}
 		fmt.Println()
 	}
+	table("Default (grouped) layout: per payload, the same for the main payload and a decoy", steg.CapacityForDims)
+	table("--full layout: one payload, no decoy", steg.FullCapacityForDims)
 
-	fmt.Printf("\nOverhead: %d B (16 plaintext-salt + 4 container-length + 4 real-length + 32 HMAC).\n",
-		steg.Overhead)
+	fmt.Printf("Overhead: grouped %d B per payload (4 container-length + 4 real-length + 32 HMAC) "+
+		"plus a shared 16-byte salt; full %d B (16 plaintext-salt + 4 + 4 + 32).\n",
+		steg.LayerOverhead, steg.FullOverhead)
 	return nil
 }
 
@@ -685,7 +831,7 @@ func runTestVisual() error {
 
 	for ch := 1; ch <= 3; ch++ {
 		for _, bpc := range bpcValues {
-			cap := steg.CapacityForDims(w, h, bpc, ch)
+			cap := steg.FullCapacityForDims(w, h, bpc, ch)
 			name := fmt.Sprintf("visual_ch%d_b%d.png", ch, bpc)
 			outPath := filepath.Join(testVisualFlags.outputDir, name)
 
@@ -703,7 +849,8 @@ func runTestVisual() error {
 			// Fresh copy of the carrier so writes don't accumulate across runs.
 			cimg := toDrawImage(src)
 
-			if err = steg.Encode(cimg, pass, bytes.NewReader(payload), bpc, ch); err != nil {
+			// The full layout, so that "filled to capacity" means every pixel.
+			if err = steg.EncodeFull(cimg, pass, bytes.NewReader(payload), bpc, ch); err != nil {
 				return fmt.Errorf("encode ch=%d bpc=%d: %w", ch, bpc, err)
 			}
 

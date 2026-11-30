@@ -92,3 +92,40 @@ func uniform(src *rand.ChaCha8, n uint64) uint64 {
 		}
 	}
 }
+
+// groupDomain separates the key of the public group partition from every other
+// use of SHA-256 in the format. Format-defining, like publicOrderKey.
+const groupDomain = "github.com/pableeee/steg/v3 pixel groups"
+
+// PixelGroups splits the pixels after the public prefix into the two disjoint
+// groups of the grouped layout. order is an order from NewPixelOrder with the
+// same publicLen, not yet finished; it is not modified. The remainder
+// order[publicLen:] is shuffled with Fisher-Yates under a ChaCha8 stream keyed
+// by SHA-256(groupDomain || salt), and cut in the middle: g0 is the first
+// floor(r/2) pixels, g1 the other ceil(r/2), for r = len(order) - publicLen.
+//
+// The partition is public: anyone who reads the salt can compute it. It
+// depends on the salt so that it differs per image. Each group is then
+// ordered secretly by ShuffleGroup.
+func PixelGroups(order []uint32, publicLen int, salt []byte) (g0, g1 []uint32) {
+	h := sha256.New()
+	h.Write([]byte(groupDomain))
+	h.Write(salt)
+	var key [32]byte
+	copy(key[:], h.Sum(nil))
+
+	rest := append([]uint32(nil), order...)
+	shuffleRange(rest, publicLen, len(rest), key)
+	rest = rest[publicLen:]
+	half := len(rest) / 2
+	return rest[:half:half], rest[half:]
+}
+
+// ShuffleGroup returns a copy of group in the order of a full Fisher-Yates
+// shuffle driven by a ChaCha8 stream keyed with orderKey: the secret traversal
+// order of one layer within its group. group is not modified.
+func ShuffleGroup(group []uint32, orderKey [32]byte) []uint32 {
+	g := append([]uint32(nil), group...)
+	shuffleRange(g, 0, len(g), orderKey)
+	return g
+}

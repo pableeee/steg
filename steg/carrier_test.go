@@ -28,6 +28,16 @@ var entryPoints = []struct {
 	{"EncodeParallel", func(m draw.Image, bpc, ch int) error {
 		return steg.EncodeParallel(m, []byte("pw"), bytes.NewReader([]byte("payload")), bpc, ch)
 	}},
+	{"EncodeFull", func(m draw.Image, bpc, ch int) error {
+		return steg.EncodeFull(m, []byte("pw"), bytes.NewReader([]byte("payload")), bpc, ch)
+	}},
+	{"EncodeFullParallel", func(m draw.Image, bpc, ch int) error {
+		return steg.EncodeFullParallel(m, []byte("pw"), bytes.NewReader([]byte("payload")), bpc, ch)
+	}},
+	{"EncodeLayers", func(m draw.Image, bpc, ch int) error {
+		return steg.EncodeLayers(m, steg.Layer{Pass: []byte("pw"), Payload: []byte("decoy")},
+			steg.Layer{Pass: []byte("pw2"), Payload: []byte("hidden")}, bpc, ch)
+	}},
 	{"Decode", func(m draw.Image, bpc, ch int) error {
 		_, err := steg.Decode(m, []byte("pw"), bpc, ch)
 		return err
@@ -122,7 +132,9 @@ func TestCarrierDimensionLimits(t *testing.T) {
 	require.Zero(t, steg.CapacityForDims(1<<40, 1<<40, 1, 3), "w*h overflows")
 	require.Zero(t, steg.CapacityForDims(65536, 65536, 1, 1), "2^32 pixels exceed the uint32 index")
 	require.Zero(t, steg.CapacityForDims(65536, 65535, 8, 3), "capacity exceeds the 4 GiB length field")
-	require.Equal(t, 65536*65535/8-steg.Overhead, steg.CapacityForDims(65536, 65535, 1, 1))
+	require.Equal(t, 65536*65535/8-steg.FullOverhead, steg.FullCapacityForDims(65536, 65535, 1, 1))
+	// Grouped: half of the pixels after the 128 salt pixels, minus the layer framing.
+	require.Equal(t, (65536*65535-128)/2/8-steg.LayerOverhead, steg.CapacityForDims(65536, 65535, 1, 1))
 
 	for _, tc := range []struct {
 		r   image.Rectangle
@@ -186,7 +198,7 @@ func TestNRGBASubImageRoundTrip(t *testing.T) {
 	full := image.NewNRGBA(image.Rect(0, 0, 300, 300))
 	rand.New(rand.NewSource(17)).Read(full.Pix)
 	sub := full.SubImage(image.Rect(37, 81, 290, 260)).(*image.NRGBA)
-	payload := subImagePayload(10000)
+	payload := subImagePayload(8000)
 	require.NoError(t, steg.EncodeParallel(sub, []byte("pw"), bytes.NewReader(payload), 1, 3))
 	for _, dec := range []func(draw.Image, []byte, int, int) ([]byte, error){steg.Decode, steg.DecodeParallel} {
 		got, err := dec(sub, []byte("pw"), 1, 3)

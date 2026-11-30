@@ -15,11 +15,14 @@ import (
 )
 
 // payloadStreamOffset is the stream byte offset at which the padded payload
-// begins: 16 bytes of plaintext salt followed by the 4-byte container length.
+// begins in the full layout: 16 bytes of plaintext salt followed by the 4-byte
+// container length. In the grouped layout the container starts at stream byte
+// 0 and the payload at byte 4.
 const payloadStreamOffset = 20
 
 // firstChunkShift returns how many extra bytes the first worker chunk must carry
-// so that every subsequent chunk boundary lands on a pixel boundary.
+// so that every subsequent chunk boundary lands on a pixel boundary, in the
+// full layout. firstChunkShiftAt is the general form.
 //
 // Encode workers write the image's Pix bytes without any lock. That is safe
 // only because no two workers touch the same pixel: setting a bit is a
@@ -31,18 +34,24 @@ const payloadStreamOffset = 20
 // the load-modify-store sequence that must not interleave.
 //
 // Chunk sizes are already multiples of lcm(8, bitsPerPixel)/8 bytes, so the only
-// misalignment comes from the header: the payload starts at bit
-// payloadStreamOffset*8 = 160, and 160 is not a multiple of bitsPerPixel
+// misalignment comes from the header: in the full layout the payload starts at
+// bit payloadStreamOffset*8 = 160, and 160 is not a multiple of bitsPerPixel
 // whenever bitsPerPixel is a multiple of 3 (the default is 3). Shifting the
 // first chunk by the smallest such remainder realigns every later boundary.
 func firstChunkShift(bitsPerPixel int) int64 {
-	const headerBits = payloadStreamOffset * 8
+	return firstChunkShiftAt(bitsPerPixel, payloadStreamOffset*8)
+}
+
+// firstChunkShiftAt is firstChunkShift for a payload that starts at stream bit
+// headerBits: 160 in the full layout, 32 in the grouped one (after the 4-byte
+// container length). headerBits must be a multiple of 8.
+func firstChunkShiftAt(bitsPerPixel int, headerBits int64) int64 {
 	for r := int64(0); r < int64(bitsPerPixel); r++ {
 		if (headerBits+r*8)%int64(bitsPerPixel) == 0 {
 			return r
 		}
 	}
-	return 0 // unreachable: gcd(8, bitsPerPixel) always divides 160
+	return 0 // unreachable: gcd(8, bitsPerPixel) divides every multiple of 32
 }
 
 type encJob struct {
@@ -72,42 +81,33 @@ func newWorkerStack(m draw.Image, keys mainKeys, order []uint32,
 	return cursors.CursorAdapter(cursors.CipherMiddleware(cur, c)), nil
 }
 
-// EncodeParallel encodes r into m using a parallel worker pool.
-// The on-image layout is identical to Encode, so DecodeParallel and Decode
-// can both decode images written by EncodeParallel (and vice-versa). Carrier
-// types and settings are validated as in Encode.
+// EncodeParallel is Encode (grouped layout) with the payload written by a
+// parallel worker pool. The image is the same as Encode would write, so Decode
+// and DecodeParallel both read it. Carrier types and settings are validated as
+// in Encode.
 func EncodeParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
-	return encodeParallel(m, pass, r, bitsPerChannel, channels, nil)
+	payload, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	return encodeGrouped(m, []Layer{{Pass: pass, Payload: payload}}, bitsPerChannel, channels, true, nil)
 }
 
-// encodeParallel is EncodeParallel, plus a sender tag when auth is not nil
-// (EncodeAuthParallel).
-func encodeParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int, auth *SenderAuth) error {
-	if err := validateCarrier(m, bitsPerChannel, channels); err != nil {
-		return err
-	}
-	if err := auth.check(); err != nil {
-		return err
-	}
-	realPayload, err := io.ReadAll(r)
-	if err != nil {
-		return err
-	}
-	padded, err := buildPaddedPayload(m, realPayload, auth.reserve(), bitsPerChannel, channels)
-	if err != nil {
-		return err
-	}
+// EncodeFullParallel is EncodeFull with the payload written by a parallel
+// worker pool. The on-image layout is identical to EncodeFull.
+func EncodeFullParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
+	return encodeFull(m, pass, r, bitsPerChannel, channels, true, nil)
+}
 
-	// Write the plaintext salt (stream bytes 0–15) and derive the keys and the
-	// full pixel order before workers start.
-	keys, points, err := prepareEncode(m, pass, bitsPerChannel, channels)
-	if err != nil {
-		return err
-	}
-	// The sender tag depends on the salt, which exists only now.
-	if err := auth.fillTag(padded, len(realPayload), keys.salt[:]); err != nil {
-		return err
-	}
+// writeStreamParallel is writeStream with the padded block written by a
+// parallel worker pool in pixel-aligned chunks, then the length field and the
+// tag written sequentially. The container starts at stream byte s.start/8
+// (16 in the full layout, 0 in the grouped one).
+func writeStreamParallel(m draw.Image, keys mainKeys, s stream, padded []byte,
+	bitsPerChannel, channels int) error {
+	points := s.order
+	lengthOffset := s.start / 8
+	payloadOffset := lengthOffset + 4
 
 	alignment := lcmBytes(8, channels*bitsPerChannel)
 	chunkSize := alignment * 1024
@@ -159,7 +159,7 @@ func encodeParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, chan
 	// bucket much smaller than the carrier (see paddedSize), possibly smaller
 	// than one chunk; the loop then sends a single, clipped job.
 	totalLen := int64(len(padded))
-	shift := firstChunkShift(channels * bitsPerChannel)
+	shift := firstChunkShiftAt(channels*bitsPerChannel, payloadOffset*8)
 	var offset int64
 dispatch:
 	for offset < totalLen {
@@ -173,7 +173,7 @@ dispatch:
 		chunk := make([]byte, size)
 		copy(chunk, padded[offset:offset+size])
 		select {
-		case jobChan <- encJob{streamOffset: payloadStreamOffset + offset, data: chunk}:
+		case jobChan <- encJob{streamOffset: payloadOffset + offset, data: chunk}:
 			offset += size
 		case <-abort:
 			break dispatch
@@ -188,16 +188,16 @@ dispatch:
 	default:
 	}
 
-	// Post-parallel sequential writes: container length field (byte 16) and HMAC.
-	// Both run after wg.Wait(), so although each may share a pixel with the
-	// payload region, no concurrent writer can clobber it.
-	// The salt region (bytes 0–15) was written by prepareEncode.
+	// Post-parallel sequential writes: container length field and HMAC. Both
+	// run after wg.Wait(), so although each may share a pixel with the payload
+	// region, no concurrent writer can clobber it. In the full layout the salt
+	// region (bytes 0–15) was written by prepareEncode.
 	seqAdapter, err := newWorkerStack(m, keys, points, bitsPerChannel, channels, true)
 	if err != nil {
 		return err
 	}
 
-	if _, err = seqAdapter.Seek(16, io.SeekStart); err != nil {
+	if _, err = seqAdapter.Seek(lengthOffset, io.SeekStart); err != nil {
 		return err
 	}
 	lenBuf := make([]byte, 4)
@@ -206,57 +206,47 @@ dispatch:
 		return err
 	}
 
-	if _, err = seqAdapter.Seek(payloadStreamOffset+totalLen, io.SeekStart); err != nil {
+	if _, err = seqAdapter.Seek(payloadOffset+totalLen, io.SeekStart); err != nil {
 		return err
 	}
 	_, err = seqAdapter.Write(tag)
 	return err
 }
 
-// DecodeParallel decodes a message from m using a parallel worker pool.
-// Images encoded by Encode (sequential) are fully compatible. Carrier types
-// and settings are validated as in Decode.
+// DecodeParallel is Decode with each layout's container read by a parallel
+// worker pool. It reads every image Decode reads. Carrier types and settings
+// are validated as in Decode.
 func DecodeParallel(m draw.Image, pass []byte, bitsPerChannel, channels int) ([]byte, error) {
-	padded, _, err := decodeParallelPadded(m, pass, bitsPerChannel, channels)
+	return decode(m, pass, bitsPerChannel, channels, readStreamParallel)
+}
+
+// readStreamParallel is readStream with the padded block and tag read by a
+// parallel worker pool. It returns the authenticated padded block.
+func readStreamParallel(m draw.Image, keys mainKeys, s stream, maxPadded int64,
+	bitsPerChannel, channels int) ([]byte, error) {
+	points := s.order
+	lengthOffset := s.start / 8
+	payloadOffset := lengthOffset + 4
+
+	// Read the 4-byte container length field.
+	seqAdapter, err := newWorkerStack(m, keys, points, bitsPerChannel, channels, false)
 	if err != nil {
 		return nil, err
 	}
-	return extractRealPayload(padded)
-}
-
-// decodeParallelPadded is decodePadded on the parallel path.
-func decodeParallelPadded(m draw.Image, pass []byte, bitsPerChannel, channels int) ([]byte, [saltBytes]byte, error) {
-	var none [saltBytes]byte
-	if err := validateCarrier(m, bitsPerChannel, channels); err != nil {
-		return nil, none, err
-	}
-	// Read the plaintext salt (stream bytes 0–15) and derive the keys and the
-	// full pixel order.
-	keys, points, err := prepareDecode(m, pass, bitsPerChannel, channels)
-	if err != nil {
-		return nil, none, err
-	}
-
-	// Read the 4-byte container length field at byte 16 (after the plaintext salt).
-	seqAdapter, err := newWorkerStack(m, keys, points, bitsPerChannel, channels, false)
-	if err != nil {
-		return nil, none, err
-	}
-	if _, err = seqAdapter.Seek(16, io.SeekStart); err != nil {
-		return nil, none, err
+	if _, err = seqAdapter.Seek(lengthOffset, io.SeekStart); err != nil {
+		return nil, err
 	}
 	lenBuf := make([]byte, 4)
 	if _, err = io.ReadFull(seqAdapter, lenBuf); err != nil {
-		return nil, none, fmt.Errorf("failed to read payload length: %w", err)
+		return nil, fmt.Errorf("failed to read payload length: %w", err)
 	}
 	payloadLen := int64(binary.LittleEndian.Uint32(lenBuf))
 
 	// The length field is decrypted but not yet authenticated, so a wrong
 	// password yields an essentially random uint32. Reject anything the carrier
 	// could not hold rather than allocating up to 4 GiB on it.
-	maxPadded := int64(CapacityBytes(m, bitsPerChannel, channels)) + 4
 	if payloadLen > maxPadded {
-		return nil, none, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"payload length %d exceeds maximum %d: wrong password or corrupt image",
 			payloadLen, maxPadded)
 	}
@@ -302,11 +292,11 @@ func decodeParallelPadded(m draw.Image, pass []byte, bitsPerChannel, channels in
 		}()
 	}
 
-	// Dispatch chunks starting at the byte where the payload begins: 16
-	// (plaintext salt) + 4 (length field). Decode workers only read, so they
-	// cannot clobber each other, but the same shift as EncodeParallel keeps the
-	// two dispatch loops symmetric.
-	shift := firstChunkShift(channels * bitsPerChannel)
+	// Dispatch chunks starting at the byte where the payload begins, after the
+	// length field. Decode workers only read, so they cannot clobber each
+	// other, but the same shift as writeStreamParallel keeps the two dispatch
+	// loops symmetric.
+	shift := firstChunkShiftAt(channels*bitsPerChannel, payloadOffset*8)
 	var offset int64
 dispatch:
 	for offset < totalRemaining {
@@ -319,7 +309,7 @@ dispatch:
 		}
 		dest := decryptedBuf[offset : offset+size]
 		select {
-		case jobChan <- decJob{streamOffset: payloadStreamOffset + offset, dest: dest}:
+		case jobChan <- decJob{streamOffset: payloadOffset + offset, dest: dest}:
 			offset += size
 		case <-abort:
 			break dispatch
@@ -330,7 +320,7 @@ dispatch:
 
 	select {
 	case werr := <-errChan:
-		return nil, none, werr
+		return nil, werr
 	default:
 	}
 
@@ -339,8 +329,8 @@ dispatch:
 	mac.Write(decryptedBuf[:payloadLen])
 	expected := mac.Sum(nil)
 	if !hmac.Equal(expected, decryptedBuf[payloadLen:]) {
-		return nil, none, fmt.Errorf("checksum validation failed")
+		return nil, fmt.Errorf("checksum validation failed")
 	}
 
-	return decryptedBuf[:payloadLen], keys.salt, nil
+	return decryptedBuf[:payloadLen], nil
 }

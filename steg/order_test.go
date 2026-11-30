@@ -34,8 +34,8 @@ func TestOrderSaltPrefixSharedAcrossEncodes(t *testing.T) {
 	base := noisyRGBA(120, 90, 7)
 	m1, m2 := cloneRGBA(base), cloneRGBA(base)
 
-	require.NoError(t, Encode(m1, pass, bytes.NewReader(payload), bpc, ch))
-	require.NoError(t, EncodeParallel(m2, pass, bytes.NewReader(payload), bpc, ch))
+	require.NoError(t, EncodeFull(m1, pass, bytes.NewReader(payload), bpc, ch))
+	require.NoError(t, EncodeFullParallel(m2, pass, bytes.NewReader(payload), bpc, ch))
 
 	keys1, points1, err := prepareDecode(m1, pass, bpc, ch)
 	require.NoError(t, err)

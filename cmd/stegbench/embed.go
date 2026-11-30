@@ -17,7 +17,7 @@ import (
 const (
 	methodReplacement = "replacement" // simulated LSB replacement
 	methodMatching    = "matching"    // simulated LSB matching (±1)
-	methodTool        = "tool"        // the real steg.Encode, 1 channel × 1 bit
+	methodTool        = "tool"        // the real steg.EncodeFull, 1 channel × 1 bit
 )
 
 var knownMethods = []string{methodReplacement, methodMatching, methodTool}
@@ -131,11 +131,11 @@ var toolPassword = []byte("stegbench-fixed-password")
 // Framing written by the encoder around the padded block: 16-byte salt,
 // 4-byte container length, 32-byte HMAC tag. The padded block itself already
 // contains the 4-byte real-length prefix. Together with that prefix these
-// make up steg.Overhead.
+// make up steg.FullOverhead (full layout).
 const toolFraming = 16 + 4 + 32
 
 // toolPlan is how the tool method embeds into a w × h plane for a requested
-// rate: the payload length to pass to steg.Encode and the bits per pixel the
+// rate: the payload length to pass to steg.EncodeFull and the bits per pixel the
 // encoder then writes.
 type toolPlan struct {
 	payloadLen int
@@ -145,12 +145,12 @@ type toolPlan struct {
 
 // planTool picks the payload size whose padded block gives the embedding rate
 // closest to rate. Bounded padding makes the block a power-of-two bucket of
-// at least steg.MinPaddedBlock bytes, or the whole capacity (CapacityBytes + 4) when the
+// at least steg.MinPaddedBlock bytes, or the whole capacity (FullCapacityBytes + 4) when the
 // bucket would not fit; so only those block sizes are reachable, and the
 // payload chosen for a bucket B is B − 4 bytes, for the full capacity
-// CapacityBytes. Ties go to the smaller block.
+// FullCapacityBytes. Ties go to the smaller block.
 func planTool(w, h int, rate float64) (toolPlan, error) {
-	capacity := steg.CapacityForDims(w, h, 1, 1)
+	capacity := steg.FullCapacityForDims(w, h, 1, 1)
 	if capacity <= 0 {
 		return toolPlan{}, fmt.Errorf("image %dx%d too small for the tool method", w, h)
 	}
@@ -175,7 +175,7 @@ func planTool(w, h int, rate float64) (toolPlan, error) {
 }
 
 // embedTool runs the real encoder: the plane goes into R, G and B of an RGBA
-// image (alpha 255), steg.Encode hides a random payload of plan.payloadLen
+// image (alpha 255), steg.EncodeFull hides a random payload of plan.payloadLen
 // bytes with 1 channel (R) × 1 bit, and the R plane is copied to dst. Only R
 // is written by the encoder, so G and B are irrelevant to the result. The
 // payload comes from rng; the salt and the ±1 directions come from
@@ -192,7 +192,7 @@ func embedTool(dst, cover []uint8, w, h int, plan toolPlan, rng *rand.Rand) (cha
 	for i := range payload {
 		payload[i] = byte(rng.Uint32())
 	}
-	if err := steg.Encode(img, toolPassword, bytes.NewReader(payload), 1, 1); err != nil {
+	if err := steg.EncodeFull(img, toolPassword, bytes.NewReader(payload), 1, 1); err != nil {
 		return 0, err
 	}
 	for i := range dst {

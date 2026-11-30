@@ -17,6 +17,7 @@
 - [Usage](#usage)
   - [Supplying the password](#supplying-the-password)
   - [Sender authentication](#sender-authentication)
+  - [Decoy layer](#decoy-layer)
 - [Capacity](#capacity)
 - [Performance](#performance)
 - [Security design](#security-design)
@@ -33,6 +34,8 @@
 
 ## Features
 
+- **Deniable decoy layer** — `--decoy-input` hides a second payload under its own password in a disjoint half of the carrier. Each password decodes only its own payload, and the image looks the same whether it holds one payload or two: revealing the decoy password says nothing about a second layer (see [Decoy layer](#decoy-layer) and [ADR-002](docs/adr-002-deniable-layers.md)).
+- **Grouped layout by default** — after the salt pixels the carrier is split, per image, into two disjoint pixel groups; every payload, decoy or not, lives in one of them, so a single payload and a decoy are indistinguishable. `--full` spends the whole carrier on one payload instead (twice the capacity, no decoy).
 - **Authenticated encryption** — AES-128-CTR encryption with HMAC-SHA256; a wrong password returns an error, never garbled data.
 - **Deniable sender authentication (optional)** — with your `ssh-ed25519` key, the recipient can check that you wrote the payload (`--from-github you`), but cannot prove it to anyone else, because they could have made the same tag. Third parties cannot forge it. The 16-byte tag hides in the padding: no format change, and without the keys nobody, not even the password holder, can tell it is there (see [Sender authentication](#sender-authentication)).
 - **Strong key derivation** — Argon2id (time=2, mem=64 MiB, threads=4) derives independent encryption and MAC keys, the cipher nonce and the pixel-order key from the password and per-image random salt in a single call.
@@ -40,15 +43,15 @@
 - **Keyed pixel traversal** — after the salt pixels, pixels are visited in a Fisher-Yates order driven by ChaCha8 under a key from Argon2id, so recomputing the order for a guessed password costs a full KDF call. With bounded padding only a prefix of this order is written, so the touched pixels are a keyed pseudorandom subset spread over the whole image (see [Security design](#security-design)).
 - **Bounded padding** — the payload is padded to a power-of-two bucket of at least 64 bytes (`max(64, nextPowerOfTwo(4 + payload))`), not to the whole carrier; pixels past the end of the stream keep their original values. A 31-byte text in a 1024×1536 photo changes 0.0165% of the pixels instead of 87.5%. Payloads whose bucket does not fit fill the carrier as before. The bucket hides the payload size only to within a power of two.
 - **LSB matching at 1 bit per channel** — a channel whose low bit must change moves ±1 in a random direction instead of to its pair partner, which removes the signature chi-square and RS analysis look for. The decoder reads the same bits, so images stay compatible both ways. With 2–8 bits per channel the encoder still uses plain replacement.
-- **Safe CLI writes** — `encode` refuses transparent carriers, and verifies that the image it wrote decodes back to the payload before putting it at the output path.
+- **Safe CLI writes** — `encode` refuses transparent carriers, and verifies that the image it wrote decodes back to the payload (and the decoy, if any) before putting it at the output path.
 - **Configurable capacity vs. detectability** — `--bits-per-channel` (1–8 LSBs per channel) and `--channels` (1=R, 2=R+G, 3=R+G+B) let you trade off payload capacity against visual impact. At 1 bit/channel no pixel changes by more than ±1.
-- **`capacity` command** — prints a table of usable byte capacity for every (channels × bits-per-channel) combination for a given image.
+- **`capacity` command** — prints tables of usable byte capacity for every (channels × bits-per-channel) combination for a given image, for the default and the `--full` layout.
 - **`test-visual` command** — generates carrier images filled to capacity at every encoding intensity for side-by-side visual comparison.
 - **`detect` command** — runs chi-square and RS steganalysis on any image and reports a per-channel verdict (`CLEAN` / `SUSPICIOUS` / `LIKELY_STEGO`).
 - **`stegbench` benchmark** — measures how detectable LSB replacement, LSB matching and the real encoder are against a trained SPAM + FLD-ensemble detector, as well as chi-square and RS, over a corpus of cover images (see [Trained detector: `stegbench`](#trained-detector-stegbench)).
 - **Multiple image formats** — PNG, BMP, and TIFF are supported as both input and output.
 - **Parallel mode** — a worker-pool implementation (`-P`) spreads encode/decode across all available CPUs; on large images it is about 2.5–3.7× faster than the sequential path (see [Performance](#performance)).
-- **Interoperable modes** — images encoded with the sequential path can be decoded with the parallel path and vice versa.
+- **Interoperable modes** — images encoded with the sequential path can be decoded with the parallel path and vice versa, and `decode` finds the layout by itself: no flag says whether an image is grouped, full, or has a decoy.
 
 ---
 
@@ -107,6 +110,10 @@ Every command that needs a passphrase resolves it in this order:
 If no password is available and stdin is not a terminal, the command fails
 rather than proceeding with an empty passphrase.
 
+The decoy password of `encode --decoy-input` is resolved the same way from
+`--decoy-password`, then `STEG_DECOY_PASSWORD`, then a prompt (with
+confirmation). It must differ from the main password.
+
 ```bash
 steg encode -i carrier.png -f secret.txt -o output.png   # prompts
 STEG_PASSWORD="my passphrase" steg decode -i output.png -o recovered.txt
@@ -129,6 +136,9 @@ steg encode -i carrier.png -f secret.txt -o output.png -p "my passphrase"
 | `--bits-per-channel` | `-b` | `1` | Number of LSBs to use per color channel (1–8) |
 | `--channels` | `-c` | `3` | Color channels to use: 1=R, 2=R+G, 3=R+G+B |
 | `--parallel` | `-P` | off | Use parallel worker pool (see [Performance](#performance)) |
+| `--decoy-input` | | none | Decoy payload, hidden in the other pixel group under its own password (see [Decoy layer](#decoy-layer)) |
+| `--decoy-password` | | prompt | Decoy passphrase; also `STEG_DECOY_PASSWORD` |
+| `--full` | | off | Use the whole carrier for one payload: about twice the capacity, no decoy possible. Cannot be combined with `--decoy-input` |
 
 What `encode` does, in order:
 
@@ -138,9 +148,36 @@ What `encode` does, in order:
    Error: carrier image transparent.png has transparency (non-opaque pixels); hidden data cannot be stored reliably in transparent pixels. Remove the alpha channel first (flatten the image onto an opaque background)
    ```
    Flatten the image onto an opaque background in an image editor (or remove its alpha channel) and try again.
-3. **Reads the payload file.** These checks happen before the password prompt, so an unusable carrier or a missing file fails before you type anything.
-4. **Asks for the password** (with confirmation) if it was not supplied another way.
-5. **Embeds, then verifies.** A payload larger than the carrier's capacity is rejected here. The result is written to a temporary file next to the output, decoded through the same code path `steg decode` uses, and compared byte for byte with the payload. Only if they match is the temporary file renamed onto the output path. On any failure nothing is written, and an existing file at the output path is left untouched.
+3. **Reads the payload file** (and the decoy file). These checks happen before the password prompt, so an unusable carrier or a missing file fails before you type anything.
+4. **Asks for the password** (with confirmation) if it was not supplied another way, then for the decoy password if there is a decoy.
+5. **Embeds, then verifies.** A payload larger than the layout's capacity is rejected here; if it would fit with `--full`, the error says so. With a decoy, both payloads are verified. The result is written to a temporary file next to the output, decoded through the same code path `steg decode` uses, and compared byte for byte with the payload (and the decoy). Only if they match is the temporary file renamed onto the output path. On any failure nothing is written, and an existing file at the output path is left untouched.
+
+### Decoy layer
+
+```bash
+steg encode -i photo.png -f real.txt -o out.png --decoy-input decoy.txt
+# prompts for the password of real.txt, then for the decoy password
+steg decode -i out.png -o x.txt   # gives real.txt or decoy.txt, depending on the password
+```
+
+The image holds two payloads in two disjoint halves of the carrier, each
+encrypted, authenticated and ordered under its own password. If you are made
+to reveal a password, reveal the decoy's: it decodes to the decoy, and nothing
+in the image tells that another payload exists.
+
+This works because every default encode uses the same layout. A single
+payload also sits in one of the two halves, chosen at random, with the other
+half untouched; a decoy sits in a random half too. So the layout cannot tell
+"single payload" from "decoy plus hidden payload". `--full` images are the
+exception: a payload that uses the whole carrier leaves no room for a second
+one, and such an image offers no deniability.
+
+What deniability rests on: someone who has the decoy password can compute
+exactly which pixels the decoy uses. Whether the rest of the image was also
+modified is then a steganalysis question about the hidden payload alone, at
+its own embedding rate (see [Steganalysis](#steganalysis)). Keep the hidden
+payload small to keep that hard. Details and the threat model are in
+[ADR-002](docs/adr-002-deniable-layers.md).
 
 ### Decode
 
@@ -158,6 +195,8 @@ steg decode -i output.png -o recovered.txt -p "my passphrase"
 | `--bits-per-channel` | `-b` | `1` | Must match the value used during encode |
 | `--channels` | `-c` | `3` | Must match the value used during encode |
 | `--parallel` | `-P` | off | Use parallel worker pool (faster on large images) |
+
+`decode` has no layout flag: it derives the keys once (one Argon2id call) and tries the two pixel groups and then the full layout; the HMAC tag tells which one holds the payload for this password. Images written by earlier builds (full layout) decode as before.
 
 The output file is created only after the payload has been decoded and authenticated, so a wrong password leaves nothing behind and an existing file at that path is left untouched. The recovered file is written to a temporary file with mode `0600` (owner read/write only, subject to your umask) and renamed into place, so it is never left half-written and never world-readable; an existing file it replaces also ends up `0600`. If the output path is a symlink, device or FIFO (for example `-o /dev/stdout`), the data is written through it in place instead.
 
@@ -190,7 +229,7 @@ What it proves, and to whom:
 - **Nobody else**: the tag is computed from a Diffie-Hellman secret both sides share, so the recipient could have produced it too. Handing the image and the keys to a third party proves nothing about the author, which is the point. A signature would be transferable proof, and anyone who decoded a signed payload could re-embed it elsewhere as yours.
 - **Third parties cannot forge** a tag without one of the two private keys.
 
-A requested check that fails (no tag, another sender, or a payload for another recipient; these are indistinguishable on purpose) is an error and nothing is written, unless `--allow-unverified`. Without `--auth-key`, `decode` does not look for a tag at all and cannot tell whether one is there. A tag costs 16 bytes of capacity: payloads of up to 44 bytes stay in the smallest padding bucket (60 without it). Design and threat model: [docs/adr-003-deniable-sender-auth.md](docs/adr-003-deniable-sender-auth.md).
+A requested check that fails (no tag, another sender, or a payload for another recipient; these are indistinguishable on purpose) is an error and nothing is written, unless `--allow-unverified`. Without `--auth-key`, `decode` does not look for a tag at all and cannot tell whether one is there. The tag works in every layout (default, `--full`); with `--decoy-input` it goes on the main (hidden) payload only, never on the decoy. A tag costs 16 bytes of capacity: payloads of up to 44 bytes stay in the smallest padding bucket (60 without it). Design and threat model: [docs/adr-003-deniable-sender-auth.md](docs/adr-003-deniable-sender-auth.md).
 
 ### Capacity
 
@@ -201,14 +240,21 @@ steg capacity -i carrier.png
 ```
 
 ```
-carrier.png — 1920 × 1080 px
+photo.png — 1024 × 1536 px
 
+Default (grouped) layout: per payload, the same for the main payload and a decoy
                             1 bits/ch      2 bits/ch      4 bits/ch      8 bits/ch
-  1 channel  (R)            253.07 KB      506.20 KB     1012.45 KB        1.98 MB
-  2 channels (R+G)          506.20 KB     1012.45 KB        1.98 MB        3.96 MB
-  3 channels (R+G+B)        759.32 KB        1.48 MB        2.97 MB        5.93 MB
+  1 channel  (R)             95.95 KB      191.95 KB      383.95 KB      767.95 KB
+  2 channels (R+G)          191.95 KB      383.95 KB      767.95 KB        1.50 MB
+  3 channels (R+G+B)        287.95 KB      575.95 KB        1.12 MB        2.25 MB
 
-Overhead: 56 B (16 plaintext-salt + 4 container-length + 4 real-length + 32 HMAC).
+--full layout: one payload, no decoy
+                            1 bits/ch      2 bits/ch      4 bits/ch      8 bits/ch
+  1 channel  (R)            191.95 KB      383.95 KB      767.95 KB        1.50 MB
+  2 channels (R+G)          383.95 KB      767.95 KB        1.50 MB        3.00 MB
+  3 channels (R+G+B)        575.95 KB        1.12 MB        2.25 MB        4.50 MB
+
+Overhead: grouped 40 B per payload (4 container-length + 4 real-length + 32 HMAC) plus a shared 16-byte salt; full 56 B (16 plaintext-salt + 4 + 4 + 32).
 ```
 
 ### Test Visual
@@ -219,7 +265,7 @@ Generate carrier images filled to capacity at every intensity for side-by-side c
 steg test-visual -i carrier.png -o ./visual/ -p "mypass"
 ```
 
-Writes up to 12 PNGs (`visual_ch{1-3}_b{1,2,4,8}.png`) into the output directory. Like `encode`, it rejects carriers with transparent pixels.
+Writes up to 12 PNGs (`visual_ch{1-3}_b{1,2,4,8}.png`) into the output directory. Each is filled in the full layout, so every pixel carries data. Like `encode`, it rejects carriers with transparent pixels.
 
 ### Detect
 
@@ -293,6 +339,12 @@ steg decode -i photo_steg.png -o report_recovered.pdf -p "hunter2"
 steg encode -c 2 -b 2 -i photo.png -f archive.tar.gz -o out.png -p "hunter2"
 steg decode -c 2 -b 2 -i out.png -o archive.tar.gz -p "hunter2"
 
+# Add a decoy: each password decodes its own payload
+steg encode -i photo.png -f real.txt -o out.png --decoy-input decoy.txt
+
+# A payload larger than half the carrier needs the full layout (no decoy)
+steg encode --full -i photo.png -f big.tar -o out.png -p "hunter2"
+
 # Use parallel mode for large images
 steg encode -P -i 4k_photo.png -f big_archive.tar.gz -o out.png -p "hunter2"
 
@@ -312,24 +364,25 @@ steg detect -i suspected_steg.png
 
 ## Capacity
 
-The usable payload capacity depends on the image dimensions and the chosen `--channels` / `--bits-per-channel` settings:
+The usable payload capacity depends on the image dimensions, the chosen `--channels` / `--bits-per-channel` settings and the layout. With bpp = channels × bitsPerChannel and k = ⌈128 / bpp⌉ salt pixels:
 
 ```
-max_payload = max(0, floor( width × height × channels × bitsPerChannel / 8 ) − 56)  bytes
+default (grouped), per payload:  max(0, floor( floor((width × height − k) / 2) × bpp / 8 ) − 40)  bytes
+--full:                          max(0, floor( width × height × bpp / 8 ) − 56)  bytes
 ```
 
-The 56-byte overhead covers: 16-byte plaintext salt + 4-byte encrypted container length + 4-byte encrypted real-length prefix + 32-byte encrypted HMAC tag.
+In the default layout each payload (the main one, and the decoy if any) gets one of two pixel groups; both get the capacity of the smaller group. The 40-byte overhead per payload covers the 4-byte encrypted container length, the 4-byte encrypted real-length prefix and the 32-byte encrypted HMAC tag; the 16-byte salt sits outside the groups and is shared. In the full layout the 56 bytes are the same fields plus the salt.
 
 Default settings (3 channels, 1 bit/channel):
 
-| Image size | Pixels | Max payload |
-|---|---|---|
-| 100 × 100 | 10,000 | 3,694 B (~3.6 KB) |
-| 500 × 500 | 250,000 | 93,694 B (~91.5 KB) |
-| 1920 × 1080 (FHD) | 2,073,600 | 777,544 B (~759 KB) |
-| 3840 × 2160 (4K) | 8,294,400 | 3,110,344 B (~2.97 MB) |
+| Image size | Pixels | Max payload (default) | Max payload (`--full`) |
+|---|---|---|---|
+| 100 × 100 | 10,000 | 1,826 B (~1.8 KB) | 3,694 B (~3.6 KB) |
+| 500 × 500 | 250,000 | 46,826 B (~45.7 KB) | 93,694 B (~91.5 KB) |
+| 1920 × 1080 (FHD) | 2,073,600 | 388,751 B (~380 KB) | 777,544 B (~759 KB) |
+| 3840 × 2160 (4K) | 8,294,400 | 1,555,151 B (~1.48 MB) | 3,110,344 B (~2.97 MB) |
 
-Use `steg capacity -i <image>` to print a full table for all (channels × bits-per-channel) combinations at once. If the payload exceeds the image capacity, encode returns an error.
+Use `steg capacity -i <image>` to print a full table for all (channels × bits-per-channel) combinations at once. If the payload exceeds the layout's capacity, encode returns an error.
 
 ---
 
@@ -344,7 +397,7 @@ Benchmarks run on an AMD Ryzen 9 9950X3D (32 logical cores, Go 1.25, `GOMAXPROCS
 | 2000 × 2000 | 500 KB | 162 ms | 65 ms | 147 ms | 55 ms |
 | 3840 × 2160 (4K) | 2 MB | 495 ms | 143 ms | 454 ms | 122 ms |
 
-Both directions scale with `-P` on large images. What remains serial is Argon2id and the Fisher-Yates shuffle that builds the pixel order (about 90 ms at 4K); both are fixed by the format. The cursor reads and writes the image's pixel bytes directly, and parallel workers own disjoint, pixel-aligned ranges of the order, so they need no lock.
+Both directions scale with `-P` on large images. What remains serial is Argon2id and the Fisher-Yates shuffle that builds the pixel order (about 90 ms at 4K); both are fixed by the format. The table predates the grouped layout. A grouped encode shuffles the partition and then the payload's group, about one and a half full-carrier shuffles; decode does the same, and for a full-layout image it shuffles the whole carrier once more after both groups fail. The cursor reads and writes the image's pixel bytes directly, and parallel workers own disjoint, pixel-aligned ranges of the order, so they need no lock.
 
 Run the benchmarks yourself:
 
@@ -367,7 +420,8 @@ go test ./steg/ -bench=BenchmarkDecodeBySize -benchtime=3s -benchmem
 | Encryption key | KDF output bytes 0–15 | 16-byte AES-128 key |
 | MAC key | KDF output bytes 16–47 | 32-byte HMAC-SHA256 key |
 | Payload nonce | KDF output bytes 48–51 | 4-byte AES-CTR nonce; unique per encode via random salt |
-| Order key | KDF output bytes 52–83 | 32-byte ChaCha8 key that finishes the Fisher-Yates pixel order after the salt pixels |
+| Order key | KDF output bytes 52–83 | 32-byte ChaCha8 key that orders the payload's pixels: the rest of the carrier (full layout) or the payload's group (grouped layout) |
+| Pixel groups | ChaCha8 under SHA-256(`"github.com/pableeee/steg/v3 pixel groups"` ‖ salt) | Public by design: splits the pixels after the salt into two halves, differently for every image |
 | Stream cipher | AES-128-CTR | Custom bit-addressable CTR; seekable keystream |
 | Authentication | HMAC-SHA256 | Keyed with independent MAC key; constant-time comparison |
 | Sender tag (optional) | X25519 + HKDF-SHA256 + HMAC-SHA256, truncated to 16 bytes | `ssh-ed25519` keys converted to X25519; HKDF salt = image salt, info = domain ‖ sender key ‖ recipient key; stored at the start of the padding |
@@ -380,16 +434,25 @@ go test ./steg/ -bench=BenchmarkDecodeBySize -benchtime=3s -benchmem
 - **Resistance to brute force** — Argon2id with 64 MiB memory requirement makes offline dictionary attacks expensive, even on GPU hardware.
 - **Keystream uniqueness** — A fresh `crypto/rand` 16-byte salt is generated on every encode and stored in plaintext in the image header. Argon2id derives the cipher nonce from the password and this salt, so each encode produces a unique payload keystream even when the same password and carrier are reused.
 - **Pixel order** — The salt has to be found before any key exists, so the salt pixel positions are public by design: anyone can compute them from the image size and settings. Everything after them is placed by a Fisher-Yates shuffle keyed with Argon2id output, so recomputing the order for a guessed password costs a full KDF call (previously the order came from SHA-256 of the password, which made guesses cheap). With bounded padding the encoder writes only the stream prefix up to the end of the tag, so the pixels it touches are a pseudorandom subset spread over the whole image, and which subset depends on Argon2id output. Without the password an attacker cannot single out the pixels that carry data, only estimate how many there are. When the payload fills the carrier every pixel carries data and the order hides nothing about *where* it is.
+- **Deniability** — in the default layout a payload owns one of two disjoint pixel groups, chosen at random, whether or not a decoy occupies the other. An adversary given the decoy password can decode the decoy and compute which pixels it uses, but nothing in the format, the group choice or the layout distinguishes "decoy plus hidden payload" from "single payload": proving the hidden layer exists means detecting its modifications in the other group by steganalysis, at its own embedding rate. The group partition is public (it is keyed only by the salt), so an analyst knows which half to examine; the bound is the same, but see [ADR-002](docs/adr-002-deniable-layers.md) for what is still to be measured.
 - **Payload size** — padding to a power-of-two bucket hides the size only to within a factor of two: a 31-byte and a 60-byte payload look the same, a 61-byte one does not; so do a 3,000-byte and a 4,000-byte one, but not a 5,000-byte one. With the 64-byte floor small sizes fall into buckets of 64, 128, 256, … bytes, so below 4 KiB they are distinguishable in finer steps than when an earlier build padded everything up to 4,092 bytes to one 4 KiB block. The bucket length is encrypted, so reading it needs the password, but the number of changed pixels grows with the bucket, so a steganalyst who can estimate the embedding rate learns roughly which bucket was used. The previous full-carrier padding hid the size completely, at the cost of maximal disturbance.
 
 ### What steg does not protect against
 
-- An attacker who has the original carrier can compare it pixel by pixel with the steg image and see exactly which pixels changed, and from their number the approximate payload bucket.
+- An attacker who has the original carrier can compare it pixel by pixel with the steg image and see exactly which pixels changed, and from their number the approximate payload bucket. With a decoy, such an attacker also sees changes outside the decoy's pixels, which proves the second layer exists.
+- A `--full` image offers no deniability: its payload uses the whole carrier, so there is no room for another.
 - Steganalysis beyond chi-square and RS. At 1 bit per channel LSB matching defeats both tests in `steg detect`, but a trained detector does not need them: on never-compressed grayscale images the SPAM + FLD ensemble in `steg/analysis` tells LSB-matching stegos at 0.1 bits per pixel from covers with an average error of 16% (P_E ≈ 0.16; 50% would be guessing), and stronger modern detectors exist (see [Trained detector: `stegbench`](#trained-detector-stegbench)). At 2–8 bits per channel the encoder uses replacement, which the built-in tests catch at high embedding rates.
 
 ---
 
 ## On-image layout
+
+There are two layouts, and nothing in an image records which one it uses. Both start with the same 128-bit plaintext salt in the same public salt pixels.
+
+- **Grouped** (the default, `steg.Encode`, `steg.EncodeLayers`): the pixels after the salt pixels are split into two groups (below); each payload is a stream of its own over one group, starting at bit 0 of that group, so it never shares a pixel with the salt or the other group.
+- **Full** (`--full`, `steg.EncodeFull`, and every image written before the grouped layout): one stream over the whole carrier, described first.
+
+### Full layout
 
 The hidden data is one bit stream. Stream bit `b` lives in pixel `order[b / bitsPerPixel]`; within a pixel the bits run through the active channels in the order R, G, B, and within each channel through its N low bits from the most significant of them down. The stream layout is:
 
@@ -418,6 +481,18 @@ The pixel order (`cursors/order.go`) is built in two parts of one Fisher-Yates s
 
 Both the sequential and the parallel paths get the order from `prepareEncode` / `prepareDecode` in `steg/steg.go`. The exact algorithm, including the bounded random draw, is in [docs/TECHNICAL_SPEC.md](docs/TECHNICAL_SPEC.md).
 
+### Grouped layout
+
+After the salt is written or read (stream bits 0–127, in the k public salt pixels, exactly as above):
+
+1. **Public partition.** The order's remaining positions are shuffled with Fisher-Yates under ChaCha8 keyed by SHA-256(`"github.com/pableeee/steg/v3 pixel groups"` ‖ salt) and cut in the middle: group 0 is the first ⌊r/2⌋ pixels, group 1 the other ⌈r/2⌉, for r = pixels − k (`cursors.PixelGroups`). Anyone who reads the salt can compute it.
+2. **Secret order within a group.** Each payload's group is shuffled again with Fisher-Yates under ChaCha8 keyed by that payload's `orderKey` (`cursors.ShuffleGroup`).
+3. **Stream.** Each payload is its own stream over its group's order, with the same fields as the full layout minus the salt, starting at bit 0: container length (32 bits), real length (32 bits), payload, padding, HMAC tag. Padding follows the same buckets, bounded by the group's capacity. The cipher keystream starts at bit 0 of the group stream.
+
+A single payload goes to a group chosen at random; with a decoy, the decoy goes to a random group and the hidden payload to the other. Both payloads share the salt and derive their keys from it with their own passwords.
+
+The decoder reads the salt, runs Argon2id once, and tries group 0, group 1 and then the full layout; only the right one passes the HMAC check. `TestPixelGroupsGolden` pins the partition and the group order, and `steg/testdata/v3_32x32_3ch_1bit_layers.rgba` is a two-payload fixture.
+
 ---
 
 ## Architecture
@@ -429,10 +504,10 @@ Both the sequential and the parallel paths get the order from `prepareEncode` / 
 └──────────────────┬──────────────────────────────┘
                    │ draw.Image + password
 ┌──────────────────▼──────────────────────────────┐
-│  steg.Encode / Decode / EncodeParallel /        │
-│  DecodeParallel  (orchestration)                │
-│  prepareEncode/prepareDecode: public order →    │
-│  salt → Argon2id → keys → finished order        │
+│  steg.Encode / EncodeLayers / EncodeFull /      │
+│  Decode (+ parallel variants)  (orchestration)  │
+│  prepareSalt: public order → salt → Argon2id →  │
+│  keys → group order (default) or full order     │
 └──────┬────────────────────────────┬─────────────┘
        │ pixel order                │ encKey, nonce
 ┌──────▼────────────┐   ┌───────────▼─────────────┐
@@ -461,10 +536,10 @@ Both the sequential and the parallel paths get the order from `prepareEncode` / 
 | Package | Responsibility |
 |---|---|
 | `cmd/steg` | Cobra CLI; PNG/BMP/TIFF file I/O; transparency check; verify-after-write; `encode`, `decode`, `capacity`, `test-visual`, and `detect` subcommands |
-| `steg` | Encode/decode orchestration (plus `EncodeAuth` / `DecodeAuth` for the optional sender tag, `auth.go`); carrier and settings validation; salt handling and Argon2id key derivation (`prepareEncode` / `prepareDecode`); capacity; parallel worker pool |
+| `steg` | Encode/decode orchestration for the grouped (default, decoy) and full layouts (plus the `*Auth` variants for the optional sender tag, `auth.go`); carrier and settings validation; salt handling and Argon2id key derivation (`prepareSalt`, `prepareEncode` / `prepareDecode` for the full layout); layout trial on decode; capacity (`CapacityBytes` grouped, `FullCapacityBytes`); parallel worker pool |
 | `sshkey` | `ssh-ed25519` keys for sender authentication: private key parsing (encrypted keys via a passphrase callback), `authorized_keys` and `https://github.com/USER.keys` parsing, Ed25519 → X25519 conversion, fingerprints |
 | `steg/container` | Payload framing (length prefix + HMAC tag); constant-time tag verification |
-| `cursors` | `order.go` (pixel order: public ChaCha8 prefix for the salt, keyed suffix — format-defining), `RNGCursor` (bit↔pixel mapping over a given order; reads and writes the `Pix` bytes of `*image.RGBA` / `*image.NRGBA` directly), `CursorAdapter` (byte↔bit bridge), `CipherMiddleware` (transparent encrypt/decrypt) |
+| `cursors` | `order.go` (pixel order: public ChaCha8 prefix for the salt, keyed suffix, public salt-keyed group partition and keyed order within a group — format-defining), `RNGCursor` (bit↔pixel mapping over a given order; reads and writes the `Pix` bytes of `*image.RGBA` / `*image.NRGBA` directly), `CursorAdapter` (byte↔bit bridge), `CipherMiddleware` (transparent encrypt/decrypt) |
 | `cipher` | AES-128 CTR stream cipher; bit- and byte-addressable keystream; seekable |
 | `steg/analysis` | Chi-square and RS steganalysis detectors (`Analyze()` returns the combined verdict `steg detect` prints); second-order SPAM features (`SPAM`) and a trained Fisher-linear-discriminant ensemble (`TrainEnsemble`, `Ensemble.Predict` / `Votes`), with a plain-Go Cholesky solver |
 | `cmd/stegbench` | Steganalysis benchmark: embeds into a corpus of covers (simulated replacement and matching, or the real encoder), trains and tests the SPAM ensemble, and reports P_E with chi-square and RS flag rates |
@@ -556,9 +631,12 @@ Two GitHub Actions workflows:
 | No streaming decode | Medium | `ReadPayload` allocates the full payload in memory before returning. Very large payloads may cause high memory usage. The declared length is clamped to the carrier's capacity first, so a wrong password cannot trigger an oversized allocation. |
 | Lossy formats unsupported | High | JPEG and other lossy formats destroy LSB data. Only lossless formats (PNG, BMP, TIFF) are supported. |
 | Transparent carriers rejected | Low | `encode` and `test-visual` refuse a carrier with any non-opaque pixel, for every output format: PNG and BMP store straight alpha, so saving would destroy bits hidden in translucent pixels. Flatten the image onto an opaque background first. |
-| Library carriers: `*image.RGBA` / `*image.NRGBA` only | Low | `steg.Encode`, `Decode`, `EncodeParallel` and `DecodeParallel` reject every other `draw.Image` type (error wraps `cursors.ErrUnsupportedImage`) before touching a pixel, because color conversion (premultiplication, luma, 16-bit truncation) would destroy the hidden bits. Convert first with `draw.Draw` into an `*image.RGBA`. An `*image.NRGBA` with translucent pixels round-trips in memory; the CLI's transparency rule is about saving to files. The CLI converts every input itself. |
+| Library carriers: `*image.RGBA` / `*image.NRGBA` only | Low | `steg.Encode`, `EncodeLayers`, `EncodeFull`, `Decode` and their parallel variants reject every other `draw.Image` type (error wraps `cursors.ErrUnsupportedImage`) before touching a pixel, because color conversion (premultiplication, luma, 16-bit truncation) would destroy the hidden bits. Convert first with `draw.Draw` into an `*image.RGBA`. An `*image.NRGBA` with translucent pixels round-trips in memory; the CLI's transparency rule is about saving to files. The CLI converts every input itself. |
 | Size limits | Low | At most 2³²−1 pixels per carrier (the pixel order uses 4-byte indices), and at most 4 GiB of capacity (the container length field is 32 bits). Invalid settings (bits per channel outside 1–8, channels outside 1–3) are rejected by the library as well as the CLI. |
-| Images from earlier builds | Low | The pixel order changed and there is no format version field; an older image fails to decode exactly as with a wrong password. Decode it with the binary that created it. |
+| Images from earlier builds | Low | The pixel order changed and there is no format version field; an older image fails to decode exactly as with a wrong password. Decode it with the binary that created it. Images in the full layout written by the build just before the grouped layout still decode. |
+| Grouped images need this build | Medium | Default encodes now use the grouped layout, which older builds cannot read: they only know the full layout and report a wrong password. Use `--full` for an image an older build must decode. |
+| Default capacity is about half | Low | The default layout reserves a group for a possible decoy, so one payload can use only about half the carrier. `--full` restores the whole capacity at the cost of deniability; `encode` suggests it when a payload would fit. |
+| Deniability bounded by steganalysis | Medium | A decoy hides the existence of the other payload only as well as that payload's own pixel changes are hidden from steganalysis, and the analyst knows which group to examine. Small hidden payloads are much harder to detect than large ones (see [Steganalysis](#steganalysis)). |
 | Statistical steganalysis | Medium | At 1 bit per channel the encoder uses LSB matching, which chi-square and RS analysis (the tests in `steg detect`) do not see: a 1024×1536 photo reads `CLEAN` even when filled to capacity. A trained detector does see it. On BOSSbase (never-compressed grayscale) the SPAM + FLD ensemble reaches P_E ≈ 0.22 at 0.05 bits per pixel and ≈ 0.16 at 0.1, the same as for replacement; a short message, at the 64-byte padding floor, is 0.0035 bits per pixel in a 512×512 single-channel carrier, where the real encoder measures P_E ≈ 0.46, but medium and large payloads are still caught (P_E ≈ 0.27 at 1 KiB, 0.15 at 4 KiB; see [`stegbench`](#trained-detector-stegbench)). Stronger detectors than SPAM exist, so these are upper bounds on how hard the output is to detect. Adaptive embedding ([Next steps](#next-steps)) is the answer. With 2–8 bits per channel the encoder uses replacement, and a large payload is flagged by the built-in tests. |
 | Payload size only bucketed | Low | The padded block is a power-of-two bucket of at least 64 bytes, so the payload size is hidden only to within a factor of two, also for small payloads (64, 128, 256, … rather than one 4 KiB block as in earlier builds). The bucket is encrypted, but the number of changed pixels grows with it, so an embedding-rate estimate reveals it roughly. A payload that fills the carrier hides its size completely. |
 | Sender tag: key-compromise impersonation | Medium | Whoever steals a recipient's SSH private key can forge sender tags that recipient accepts, as if from anyone. Inherent to static Diffie-Hellman authentication; protect the key as you would for SSH. |
@@ -758,6 +836,17 @@ image, which at these rates is hard to measure, but it is a real reduction.
 Medium and large payloads are still detected (P_E 0.27 at 1 KiB, 0.15 at
 4 KiB); BOSSbase is the easy case for the detector, and SPAM
 is from 2010.
+
+### Done: Deniable layers (grouped layout)
+
+The carrier is split into two disjoint pixel groups; a payload owns one, a
+decoy can take the other, and a single payload sits in a random group so the
+two cases look alike. Design, threat model and the measurements that ruled
+out the format-free alternative are in
+[ADR-002](docs/adr-002-deniable-layers.md). Still to measure: whether a
+trained detector that looks at each group separately can tell decoy-plus-hidden
+images from single-payload ones at equal decoy size (`stegbench` needs a
+class-wise mode for that).
 
 ### 1. Adaptive embedding
 

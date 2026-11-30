@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/draw"
+	"io"
 	"math/rand"
 	"testing"
 
@@ -34,24 +36,34 @@ func TestParallelMultiChunkRoundTrip(t *testing.T) {
 			pass := []byte("testpass")
 			m := newNoisyImage(512, 512)
 
-			capacity := steg.CapacityBytes(m, tc.bitsPerChannel, tc.chans)
-			require.Greater(t, capacity, 0)
+			// Both layouts: the payload starts at stream bit 160 in the full
+			// layout and at bit 32 in the grouped one, so the first-chunk shift
+			// differs.
+			for _, layout := range []struct {
+				name     string
+				capacity int
+				encode   func(draw.Image, []byte, io.Reader, int, int) error
+			}{
+				{"grouped", steg.CapacityBytes(m, tc.bitsPerChannel, tc.chans), steg.EncodeParallel},
+				{"full", steg.FullCapacityBytes(m, tc.bitsPerChannel, tc.chans), steg.EncodeFullParallel},
+			} {
+				require.Greater(t, layout.capacity, 0)
+				payload := make([]byte, layout.capacity)
+				for i := range payload {
+					payload[i] = byte(i * 7)
+				}
 
-			payload := make([]byte, capacity)
-			for i := range payload {
-				payload[i] = byte(i * 7)
-			}
+				// Repeat: the lost update is a narrow interleaving window, so a
+				// single pass can pass by luck.
+				for i := 0; i < 10; i++ {
+					dst := newNoisyImage(512, 512)
+					err := layout.encode(dst, pass, bytes.NewReader(payload), tc.bitsPerChannel, tc.chans)
+					require.NoError(t, err)
 
-			// Repeat: the lost update is a narrow interleaving window, so a
-			// single pass can pass by luck.
-			for i := 0; i < 10; i++ {
-				dst := newNoisyImage(512, 512)
-				err := steg.EncodeParallel(dst, pass, bytes.NewReader(payload), tc.bitsPerChannel, tc.chans)
-				require.NoError(t, err)
-
-				got, err := steg.DecodeParallel(dst, pass, tc.bitsPerChannel, tc.chans)
-				require.NoError(t, err, "iteration %d", i)
-				require.Equal(t, payload, got, "iteration %d", i)
+					got, err := steg.DecodeParallel(dst, pass, tc.bitsPerChannel, tc.chans)
+					require.NoError(t, err, "%s iteration %d", layout.name, i)
+					require.Equal(t, payload, got, "%s iteration %d", layout.name, i)
+				}
 			}
 		})
 	}

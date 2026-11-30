@@ -14,11 +14,21 @@ import (
 
 // Encode hides the contents of r in m, keyed by pass, using the lowest
 // bitsPerChannel bits (1..8) of the first channels channels (1 = R, 2 = R+G,
-// 3 = R+G+B) of the pixels it writes. The payload may be up to CapacityBytes long. It is
-// padded with random bytes to a power-of-two bucket of at least MinPaddedBlock bytes (see
-// paddedSize), or to the whole capacity when the bucket does not fit; only
-// the pixels that stream prefix maps to are written, the rest of m is left
-// untouched.
+// 3 = R+G+B) of the pixels it writes.
+//
+// It uses the grouped layout, the default: after the salt pixels the carrier
+// is split in two disjoint pixel groups, and the payload goes to one of them,
+// chosen at random; the other group is left untouched. An image written this
+// way is indistinguishable from one written by EncodeLayers, whose decoy and
+// hidden payloads occupy both groups, so revealing this image's password says
+// nothing about whether a second layer exists (see
+// docs/adr-002-deniable-layers.md). The payload may be up to CapacityBytes
+// long, about half the carrier; EncodeFull uses the whole carrier.
+//
+// The payload is padded with random bytes to a power-of-two bucket of at least
+// MinPaddedBlock bytes (see paddedSize), or to the whole group when the bucket
+// does not fit; only the pixels that stream prefix maps to are written, the
+// rest of m is left untouched.
 //
 // m must be an *image.RGBA or *image.NRGBA: their 8-bit channels are modified
 // in place and round-trip exactly, at any alpha. Any other type is rejected
@@ -27,14 +37,30 @@ import (
 //	rgba := image.NewRGBA(src.Bounds())
 //	draw.Draw(rgba, rgba.Bounds(), src, src.Bounds().Min, draw.Src)
 //
-// Invalid settings are rejected the same way. Encode, EncodeParallel, Decode
-// and DecodeParallel all produce and read the same format.
+// Invalid settings are rejected the same way. Decode and DecodeParallel read
+// every layout.
 func Encode(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
-	return encode(m, pass, r, bitsPerChannel, channels, nil)
+	payload, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	return encodeGrouped(m, []Layer{{Pass: pass, Payload: payload}}, bitsPerChannel, channels, false, nil)
 }
 
-// encode is Encode, plus a sender tag when auth is not nil (EncodeAuth).
-func encode(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int, auth *SenderAuth) error {
+// EncodeFull hides the contents of r in m like Encode, but in the full layout:
+// the payload's pixel order spans the whole carrier after the salt, so it may
+// be up to FullCapacityBytes long, about twice CapacityBytes. This is the
+// layout of every image written before the grouped layout existed. It offers
+// no deniability: a payload larger than CapacityBytes can only be in the full
+// layout, and a revealed full-layout payload leaves no room for a second one.
+func EncodeFull(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
+	return encodeFull(m, pass, r, bitsPerChannel, channels, false, nil)
+}
+
+// encodeFull is EncodeFull and EncodeFullParallel, plus a sender tag when auth
+// is not nil (EncodeFullAuth, EncodeFullAuthParallel).
+func encodeFull(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int,
+	parallel bool, auth *SenderAuth) error {
 	if err := validateCarrier(m, bitsPerChannel, channels); err != nil {
 		return err
 	}
@@ -45,7 +71,7 @@ func encode(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int
 	if err != nil {
 		return err
 	}
-	padded, err := buildPaddedPayload(m, realPayload, auth.reserve(), bitsPerChannel, channels)
+	padded, err := buildPaddedPayload(realPayload, auth.reserve(), FullCapacityBytes(m, bitsPerChannel, channels))
 	if err != nil {
 		return err
 	}
@@ -60,8 +86,18 @@ func encode(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int
 	if err := auth.fillTag(padded, len(realPayload), keys.salt[:]); err != nil {
 		return err
 	}
+	write := writeStream
+	if parallel {
+		write = writeStreamParallel
+	}
+	return write(m, keys, fullStream(points), padded, bitsPerChannel, channels)
+}
 
-	cur, err := cursors.NewRNGCursor(m, cursorOptions(points, bitsPerChannel, channels, true)...)
+// writeStream writes the encrypted container for padded (length, data, tag)
+// at s.start through the pixel order s.order under keys. In the full layout
+// the salt must already be in bits 0–127 (prepareEncode or prepareOrder).
+func writeStream(m draw.Image, keys mainKeys, s stream, padded []byte, bitsPerChannel, channels int) error {
+	cur, err := cursors.NewRNGCursor(m, cursorOptions(s.order, bitsPerChannel, channels, true)...)
 	if err != nil {
 		return err
 	}
@@ -70,7 +106,7 @@ func encode(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int
 		return err
 	}
 	payloadCM := cursors.CipherMiddleware(cur, payloadCipher)
-	if _, err = payloadCM.Seek(saltBytes*8, io.SeekStart); err != nil {
+	if _, err = payloadCM.Seek(s.start, io.SeekStart); err != nil {
 		return err
 	}
 
