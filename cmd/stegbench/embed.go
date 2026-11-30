@@ -18,6 +18,7 @@ const (
 	methodReplacement = "replacement" // simulated LSB replacement
 	methodMatching    = "matching"    // simulated LSB matching (±1)
 	methodTool        = "tool"        // the real steg.EncodeFull, 1 channel × 1 bit
+	methodLayers      = "layers"      // -layers mode: decoy only vs decoy + hidden (grouped layout)
 )
 
 var knownMethods = []string{methodReplacement, methodMatching, methodTool}
@@ -202,4 +203,112 @@ func embedTool(dst, cover []uint8, w, h int, plan toolPlan, rng *rand.Rand) (cha
 		}
 	}
 	return changed, nil
+}
+
+// hiddenPassword is the fixed password of the hidden layer in -layers mode;
+// the decoy uses toolPassword.
+var hiddenPassword = []byte("stegbench-hidden-password")
+
+// hiddenMax in config.hidden stands for the largest hidden payload a group
+// holds (steg.CapacityForDims).
+const hiddenMax = -1
+
+// layersPlan is one hidden-payload size of the -layers mode.
+type layersPlan struct {
+	hiddenLen int
+	block     int     // the hidden layer's padded block
+	effRate   float64 // hidden layer's stream (steg.LayerOverhead - 4 + block) × 8 / N
+}
+
+// planLayers resolves a -hidden entry (a byte count or hiddenMax) for a w × h
+// plane at 1 channel × 1 bit: the payload length, its padded block and the
+// rate of the hidden layer alone. A grouped stream is the container length,
+// the block (which holds the real-length prefix) and the tag, so its size is
+// steg.LayerOverhead - 4 + block; it has no salt of its own. The block is the
+// same power-of-two bucket Encode uses, or capacity + 4 when that bucket does
+// not fit the group.
+func planLayers(w, h, hidden int) (layersPlan, error) {
+	capacity := steg.CapacityForDims(w, h, 1, 1)
+	if capacity <= 0 {
+		return layersPlan{}, fmt.Errorf("image %dx%d too small for -layers", w, h)
+	}
+	if hidden == hiddenMax {
+		hidden = capacity
+	}
+	if hidden < 0 || hidden > capacity {
+		return layersPlan{}, fmt.Errorf("hidden payload of %d bytes does not fit a group of %dx%d (capacity %d)",
+			hidden, w, h, capacity)
+	}
+	full := capacity + 4
+	block := steg.MinPaddedBlock
+	for block < hidden+4 && block < full {
+		block <<= 1
+	}
+	if block > full {
+		block = full
+	}
+	n := float64(w) * float64(h)
+	return layersPlan{
+		hiddenLen: hidden,
+		block:     block,
+		effRate:   float64(steg.LayerOverhead-4+block) * 8 / n,
+	}, nil
+}
+
+// planeImage puts a plane into R, G and B of an opaque RGBA image, as
+// embedTool does.
+func planeImage(cover []uint8, w, h int) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i, v := range cover {
+		img.Pix[4*i] = v
+		img.Pix[4*i+1] = v
+		img.Pix[4*i+2] = v
+		img.Pix[4*i+3] = 255
+	}
+	return img
+}
+
+// copyRed copies the R plane of img to dst and counts the values that differ
+// from cover.
+func copyRed(dst, cover []uint8, img *image.RGBA) (changed int) {
+	for i := range dst {
+		dst[i] = img.Pix[4*i]
+		if dst[i] != cover[i] {
+			changed++
+		}
+	}
+	return changed
+}
+
+func randomBytes(n int, rng *rand.Rand) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(rng.Uint32())
+	}
+	return b
+}
+
+// embedDecoy is the -layers mode's negative class: the real grouped encoder
+// (steg.Encode, 1 channel × 1 bit) hides a random decoyLen-byte payload in one
+// group, chosen at random by the encoder, and nothing else.
+func embedDecoy(dst, cover []uint8, w, h, decoyLen int, rng *rand.Rand) (changed int, err error) {
+	img := planeImage(cover, w, h)
+	if err := steg.Encode(img, toolPassword, bytes.NewReader(randomBytes(decoyLen, rng)), 1, 1); err != nil {
+		return 0, err
+	}
+	return copyRed(dst, cover, img), nil
+}
+
+// embedLayers is the -layers mode's positive class: steg.EncodeLayers hides a
+// random decoyLen-byte decoy and a random plan.hiddenLen-byte hidden payload,
+// each in its own group. As with the tool method, the salt, the group choice
+// and the ±1 directions come from crypto/rand inside the encoder.
+func embedLayers(dst, cover []uint8, w, h, decoyLen int, plan layersPlan, rng *rand.Rand) (changed int, err error) {
+	img := planeImage(cover, w, h)
+	decoy := steg.Layer{Pass: toolPassword, Payload: randomBytes(decoyLen, rng)}
+	hidden := steg.Layer{Pass: hiddenPassword, Payload: randomBytes(plan.hiddenLen, rng)}
+	if err := steg.EncodeLayers(img, decoy, hidden, 1, 1); err != nil {
+		return 0, err
+	}
+	return copyRed(dst, cover, img), nil
 }

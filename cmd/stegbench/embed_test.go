@@ -251,3 +251,86 @@ func TestEmbedToolMatchesPlan(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanLayers512(t *testing.T) {
+	const w, h = 512, 512
+	capacity := steg.CapacityForDims(w, h, 1, 1)
+	want := map[int]int{ // hidden payload -> block
+		0: 64, 60: 64, 61: 128, 252: 256, 1020: 1024, 4092: 4096, 4093: 8192,
+		hiddenMax: capacity + 4, capacity: capacity + 4,
+	}
+	for hidden, block := range want {
+		p, err := planLayers(w, h, hidden)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.block != block {
+			t.Fatalf("hidden %d: block %d, want %d", hidden, p.block, block)
+		}
+		if got := float64(steg.LayerOverhead-4+p.block) * 8 / (w * h); p.effRate != got {
+			t.Fatalf("hidden %d: effRate %v, want %v", hidden, p.effRate, got)
+		}
+	}
+	if p, _ := planLayers(w, h, hiddenMax); p.hiddenLen != capacity {
+		t.Fatalf("max: hidden %d, want the group capacity %d", p.hiddenLen, capacity)
+	}
+	if _, err := planLayers(w, h, capacity+1); err == nil {
+		t.Fatal("a hidden payload larger than a group was accepted")
+	}
+}
+
+// The -layers embedders produce what they claim: the decoy-only plane decodes
+// with the decoy password and nothing else, the layered plane decodes both
+// payloads at their sizes, every change is ±1, and the changes agree with the
+// two streams' planned sizes. planeImage rebuilds the image from the R plane,
+// which is all that carries the payload at 1 channel.
+func TestEmbedLayersMatchesPlan(t *testing.T) {
+	const w, h, decoyLen = 256, 256, 40
+	cover := make([]uint8, w*h)
+	crng := rand.New(rand.NewPCG(9, 10))
+	for i := range cover {
+		cover[i] = uint8(crng.IntN(256))
+	}
+
+	neg := make([]uint8, len(cover))
+	if _, err := embedDecoy(neg, cover, w, h, decoyLen, rand.New(rand.NewPCG(1, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := steg.Decode(planeImage(neg, w, h), toolPassword, 1, 1); err != nil || len(got) != decoyLen {
+		t.Fatalf("decoy-only plane: decoy %d bytes, err %v", len(got), err)
+	}
+	if _, err := steg.Decode(planeImage(neg, w, h), hiddenPassword, 1, 1); err == nil {
+		t.Fatal("decoy-only plane decodes with the hidden password")
+	}
+
+	for _, hidden := range []int{60, 1020, hiddenMax} {
+		plan, err := planLayers(w, h, hidden)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := make([]uint8, len(cover))
+		changed, err := embedLayers(dst, cover, w, h, decoyLen, plan, rand.New(rand.NewPCG(3, 4)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range dst {
+			if d := int(dst[i]) - int(cover[i]); d < -1 || d > 1 {
+				t.Fatalf("hidden %d: pixel %d changed by %d", hidden, i, d)
+			}
+		}
+		m := planeImage(dst, w, h)
+		if got, err := steg.Decode(m, toolPassword, 1, 1); err != nil || len(got) != decoyLen {
+			t.Fatalf("hidden %d: decoy %d bytes, err %v", hidden, len(got), err)
+		}
+		if got, err := steg.Decode(m, hiddenPassword, 1, 1); err != nil || len(got) != plan.hiddenLen {
+			t.Fatalf("hidden %d: hidden %d bytes, err %v", hidden, len(got), err)
+		}
+		// Salt (128 bits), the decoy's 64-byte block stream and the hidden
+		// stream; about half of the written bits change a pixel.
+		bits := 128 + float64(steg.LayerOverhead-4+steg.MinPaddedBlock)*8 + plan.effRate*w*h
+		sd := math.Sqrt(bits) / 2
+		if math.Abs(float64(changed)-bits/2) > 5*sd {
+			t.Fatalf("hidden %d: %d changes, want about %.0f", hidden, changed, bits/2)
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -284,6 +285,60 @@ func TestLoadPlane(t *testing.T) {
 	}
 }
 
+func TestParseFlagsLayers(t *testing.T) {
+	cfg, err := parseFlags([]string{"-dir", "x", "-layers"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{60, 252, 1020, 4092, hiddenMax}
+	if !cfg.layers || cfg.decoy != 40 || !slices.Equal(cfg.hidden, want) {
+		t.Fatalf("defaults: layers %v, decoy %d, hidden %v", cfg.layers, cfg.decoy, cfg.hidden)
+	}
+	cells := cfg.cells()
+	if len(cells) != len(want) || cells[0].key() != "60B" || cells[len(cells)-1].key() != "max" {
+		t.Fatalf("cells: %+v", cells)
+	}
+}
+
+// TestEndToEndLayers runs the -layers mode on a small synthetic corpus: two
+// hidden sizes, both classes through the real encoder.
+func TestEndToEndLayers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("end-to-end benchmark run skipped in -short mode")
+	}
+	const n, size = 40, 96
+	dir := synthCorpus(t, n, size)
+	cfg, err := parseFlags([]string{"-dir", dir, "-layers", "-decoy", "20", "-hidden", "60,max",
+		"-splits", "2", "-seed", "3", "-workers", "4", "-learners", "11", "-progress=false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, warn bytes.Buffer
+	rep, err := run(cfg, &out, &warn)
+	if err != nil {
+		t.Fatalf("run: %v\nstderr:\n%s", err, warn.String())
+	}
+	t.Logf("\n%s", out.String())
+	if rep.loaded != n || len(rep.rows) != 2 {
+		t.Fatalf("loaded %d, %d rows; want %d, 2", rep.loaded, len(rep.rows), n)
+	}
+	for _, r := range rep.rows {
+		if r.method != methodLayers || !(r.peMean >= 0 && r.peMean <= 0.65) {
+			t.Fatalf("row %s @ %s: P_E %v", r.method, r.key(), r.peMean)
+		}
+		if !strings.Contains(out.String(), fmt.Sprintf("%-12s %9s", methodLayers, r.key())) {
+			t.Fatalf("table has no row for %s", r.key())
+		}
+	}
+	// The max row fills a whole group: more bits than the 60-byte row.
+	if !(rep.rows[1].effRate > rep.rows[0].effRate && rep.rows[1].chgRate > rep.rows[0].chgRate) {
+		t.Fatalf("max row not larger than 60B: %+v vs %+v", rep.rows[1], rep.rows[0])
+	}
+	if !strings.Contains(out.String(), "-layers") {
+		t.Fatal("report does not describe the -layers mode")
+	}
+}
+
 func TestParseFlags(t *testing.T) {
 	cfg, err := parseFlags([]string{"-dir", "x"})
 	if err != nil {
@@ -302,6 +357,10 @@ func TestParseFlags(t *testing.T) {
 		{"-dir", "x", "-splits", "0"},
 		{"-dir", "x", "-crop", "2"},
 		{"-dir", "x", "extra"},
+		{"-dir", "x", "-layers", "-hidden", "lots"},
+		{"-dir", "x", "-layers", "-hidden", "60,60"},
+		{"-dir", "x", "-layers", "-hidden", "-5"},
+		{"-dir", "x", "-layers", "-decoy", "-1"},
 	} {
 		if _, err := parseFlags(bad); err == nil {
 			t.Fatalf("parseFlags(%q) accepted", bad)

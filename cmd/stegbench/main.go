@@ -18,6 +18,14 @@
 //	tool         the real steg.EncodeFull (full layout) with 1 channel × 1 bit, payload sized so
 //	             the padded block gives the rate closest to the requested one
 //
+// With -layers the question changes from "is there a payload?" to "is there a
+// second layer?", the one that decides deniability (docs/adr-002). The negative
+// class is no longer the cover but a decoy-only image: steg.Encode (grouped
+// layout, 1 channel × 1 bit) with a -decoy-byte payload. Each row's positive
+// class is steg.EncodeLayers with the same decoy size plus a hidden payload of
+// one of the -hidden sizes. -methods and -rates do not apply. The detector
+// sees the whole plane; it does not use the public group partition.
+//
 // The simulated methods choose round(rate × N) distinct pixels uniformly at
 // random and embed a uniform random bit in each, which is statistically what
 // the encoder does (its keyed order picks a pseudorandom subset and its bits
@@ -72,6 +80,10 @@ type config struct {
 	subspace  int
 	csvPath   string
 	progress  bool
+
+	layers bool  // -layers mode: decoy only vs decoy + hidden
+	decoy  int   // decoy payload size in bytes
+	hidden []int // hidden payload sizes in bytes; hiddenMax = whole group
 }
 
 func main() {
@@ -92,7 +104,7 @@ func main() {
 func parseFlags(args []string) (config, error) {
 	fs := flag.NewFlagSet("stegbench", flag.ContinueOnError)
 	var cfg config
-	var methods, rates, channel string
+	var methods, rates, channel, hidden string
 	fs.StringVar(&cfg.dir, "dir", "", "directory of cover images (.pgm P5 8-bit, .png); not searched recursively")
 	fs.IntVar(&cfg.n, "n", 0, "use at most this many images (0 = all), chosen by a seeded shuffle of the sorted names")
 	fs.Int64Var(&cfg.seed, "seed", 1, "seed for image selection, embedding, splits and the ensemble")
@@ -107,6 +119,9 @@ func parseFlags(args []string) (config, error) {
 	fs.IntVar(&cfg.subspace, "subspace", 0, "ensemble subspace dimension (0 = library default)")
 	fs.StringVar(&cfg.csvPath, "csv", "", "write per-split results to this CSV file")
 	fs.BoolVar(&cfg.progress, "progress", true, "report extraction progress on stderr")
+	fs.BoolVar(&cfg.layers, "layers", false, "measure decoy only vs decoy + hidden in the grouped layout instead of cover vs stego (-methods and -rates are ignored)")
+	fs.IntVar(&cfg.decoy, "decoy", 40, "-layers: decoy payload size in bytes")
+	fs.StringVar(&hidden, "hidden", "60,252,1020,4092,max", "-layers: comma-separated hidden payload sizes in bytes; max = the whole group")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
 	}
@@ -146,6 +161,25 @@ func parseFlags(args []string) (config, error) {
 		}
 		cfg.rates = append(cfg.rates, r)
 	}
+	if cfg.layers {
+		for _, f := range strings.Split(hidden, ",") {
+			f = strings.TrimSpace(f)
+			v := hiddenMax
+			if f != "max" {
+				var err error
+				if v, err = strconv.Atoi(f); err != nil || v < 0 {
+					return cfg, fmt.Errorf("hidden size %q must be a byte count >= 0 or max", f)
+				}
+			}
+			if slices.Contains(cfg.hidden, v) {
+				return cfg, fmt.Errorf("hidden size %q listed twice", f)
+			}
+			cfg.hidden = append(cfg.hidden, v)
+		}
+		if cfg.decoy < 0 {
+			return cfg, errors.New("-decoy must be >= 0")
+		}
+	}
 	switch {
 	case cfg.n < 0:
 		return cfg, errors.New("-n must be >= 0")
@@ -162,16 +196,36 @@ func parseFlags(args []string) (config, error) {
 }
 
 // cell identifies one (method, rate) pair; cells are numbered method-major.
+// In -layers mode a cell is one hidden payload size: method is methodLayers,
+// hidden the size (or hiddenMax) and rate unused.
 type cell struct {
 	method string
 	rate   float64
+	hidden int
+}
+
+// key names the cell's rate or hidden size in seeds, the report and the CSV.
+func (c cell) key() string {
+	if c.method != methodLayers {
+		return rateKey(c.rate)
+	}
+	if c.hidden == hiddenMax {
+		return "max"
+	}
+	return strconv.Itoa(c.hidden) + "B"
 }
 
 func (c config) cells() []cell {
 	var out []cell
+	if c.layers {
+		for _, h := range c.hidden {
+			out = append(out, cell{method: methodLayers, hidden: h})
+		}
+		return out
+	}
 	for _, m := range c.methods {
 		for _, r := range c.rates {
-			out = append(out, cell{m, r})
+			out = append(out, cell{method: m, rate: r})
 		}
 	}
 	return out
@@ -310,7 +364,7 @@ func run(cfg config, out, warn io.Writer) (*report, error) {
 			defer twg.Done()
 			for j := range tjobs {
 				cl := cells[j.c]
-				seedBytes := deriveSeed("ensemble", cfg.seed, cl.method, rateKey(cl.rate), strconv.Itoa(j.s))
+				seedBytes := deriveSeed("ensemble", cfg.seed, cl.method, cl.key(), strconv.Itoa(j.s))
 				opts := analysis.EnsembleOptions{
 					Learners: cfg.learners,
 					Subspace: cfg.subspace,
@@ -320,7 +374,7 @@ func run(cfg config, out, warn io.Writer) (*report, error) {
 				r.split = j.s
 				mu.Lock()
 				if err != nil && firstErr == nil {
-					firstErr = fmt.Errorf("training %s @ %v, split %d: %w", cl.method, cl.rate, j.s, err)
+					firstErr = fmt.Errorf("training %s @ %s, split %d: %w", cl.method, cl.key(), j.s, err)
 				}
 				rep.rows[j.c].splits[j.s] = r
 				mu.Unlock()
@@ -413,19 +467,44 @@ func processImage(path string, cfg config, cells []cell, pt *phaseTimes, buf *[]
 	}
 	stego := (*buf)[:n]
 
-	timed(&pt.spam, func() { res.cover, err = analysis.SPAM(p.pix, p.width, p.height) })
+	name := filepath.Base(path)
+
+	// The negative class: the cover itself, or in -layers mode a decoy-only
+	// encode of it, built in its own buffer since stego is reused per cell.
+	neg := p.pix
+	if cfg.layers {
+		neg = make([]uint8, n)
+		rng := rand.New(rand.NewChaCha8(deriveSeed("embed", cfg.seed, name, "decoy")))
+		timed(&pt.embed, func() { _, err = embedDecoy(neg, p.pix, p.width, p.height, cfg.decoy, rng) })
+		if err != nil {
+			res.err = fmt.Errorf("decoy: %w", err)
+			return res
+		}
+	}
+	timed(&pt.spam, func() { res.cover, err = analysis.SPAM(neg, p.width, p.height) })
 	if err != nil {
 		res.err = err
 		return res
 	}
-	timed(&pt.detect, func() { res.chi, res.rs = detectFlags(p.pix, p.width, p.height) })
+	timed(&pt.detect, func() { res.chi, res.rs = detectFlags(neg, p.width, p.height) })
 
-	name := filepath.Base(path)
 	res.stego = make([]stegoOut, len(cells))
 	for c, cl := range cells {
-		rng := rand.New(rand.NewChaCha8(deriveSeed("embed", cfg.seed, name, cl.method, rateKey(cl.rate))))
+		rng := rand.New(rand.NewChaCha8(deriveSeed("embed", cfg.seed, name, cl.method, cl.key())))
 		so := &res.stego[c]
 		timed(&pt.embed, func() {
+			if cl.method == methodLayers {
+				var plan layersPlan
+				plan, err = planLayers(p.width, p.height, cl.hidden)
+				if err != nil {
+					return
+				}
+				var changed int
+				changed, err = embedLayers(stego, p.pix, p.width, p.height, cfg.decoy, plan, rng)
+				so.effRate = plan.effRate
+				so.chgRate = float64(changed) / float64(n)
+				return
+			}
 			if cl.method == methodTool {
 				var plan toolPlan
 				plan, err = planTool(p.width, p.height, cl.rate)
@@ -443,7 +522,7 @@ func processImage(path string, cfg config, cells []cell, pt *phaseTimes, buf *[]
 			so.chgRate = float64(changed) / float64(n)
 		})
 		if err != nil {
-			res.err = fmt.Errorf("%s @ %v: %w", cl.method, cl.rate, err)
+			res.err = fmt.Errorf("%s @ %s: %w", cl.method, cl.key(), err)
 			return res
 		}
 		timed(&pt.spam, func() { so.feat, err = analysis.SPAM(stego, p.width, p.height) })
@@ -475,24 +554,37 @@ func printReport(out io.Writer, cfg config, rep *report, ok []*imageOut) {
 		fmt.Fprintf(out, " (central crop -crop %d)", cfg.crop)
 	}
 	fmt.Fprintf(out, "\nplane:     gray level (PGM, grayscale PNG); colour PNG channel %c\n", "RGB"[cfg.channel])
-	fmt.Fprintf(out, "methods:   %s\n", strings.Join(cfg.methods, ", "))
-	fmt.Fprintf(out, "rates:     %s bits per pixel\n", joinFloats(cfg.rates))
+	if cfg.layers {
+		fmt.Fprintf(out, "mode:      -layers: negative = steg.Encode with a %d-byte decoy (grouped, 1 ch × 1 bit);\n", cfg.decoy)
+		fmt.Fprintf(out, "           positive = steg.EncodeLayers with the same decoy size + a hidden payload per row\n")
+		fmt.Fprintf(out, "           the detector sees the whole plane and does not use the public group partition\n")
+	} else {
+		fmt.Fprintf(out, "methods:   %s\n", strings.Join(cfg.methods, ", "))
+		fmt.Fprintf(out, "rates:     %s bits per pixel\n", joinFloats(cfg.rates))
+	}
 	fmt.Fprintf(out, "detector:  SPAM (%d-D, T=3) + FLD ensemble, learners %s, subspace %s; %d split(s), half train / half test by image\n",
 		analysis.SPAMDim, orDefault(cfg.learners), orDefault(cfg.subspace), cfg.splits)
 	fmt.Fprintf(out, "also:      steg/analysis chi-square (p > %v) and RS (asym < %v) on the plane as *image.Gray, R-channel verdict\n",
 		analysis.ChiSquareSuspiciousP, analysis.RSSuspiciousAsymmetry)
 	fmt.Fprintf(out, "seeds:     all derived from -seed %d (selection, embedding per image/method/rate, splits, ensembles)\n", cfg.seed)
-	if slices.Contains(cfg.methods, methodTool) {
+	if cfg.layers {
+		fmt.Fprintf(out, "note:      the encoder's salt, group choice and ±1 directions come from crypto/rand: rows are NOT reproducible\n")
+	} else if slices.Contains(cfg.methods, methodTool) {
 		fmt.Fprintf(out, "note:      the tool method runs steg.EncodeFull, whose salt and ±1 directions come from crypto/rand: its rows are NOT reproducible\n")
 	}
 
 	fmt.Fprintf(out, "\nP_E = (P_FA + P_MD)/2 on the test half, mean ± std over splits; 0.5 = detector is guessing.\n")
 	fmt.Fprintf(out, "eff = bits embedded per pixel (mean over images); chg = pixels changed per pixel.\n")
-	fmt.Fprintf(out, "chi / RS = fraction of covers / stegos flagged.\n\n")
+	fmt.Fprintf(out, "chi / RS = fraction of covers / stegos flagged.\n")
+	if cfg.layers {
+		fmt.Fprintf(out, "-layers: \"cov\" is the decoy-only class, \"stg\" decoy + hidden; rate = hidden payload size,\n")
+		fmt.Fprintf(out, "eff = the hidden layer's stream alone, chg = pixels changed by decoy + hidden.\n")
+	}
+	fmt.Fprintln(out)
 	const hdr = "%-12s %9s %7s %7s  %-15s %6s %6s  %-13s %-13s\n"
 	fmt.Fprintf(out, hdr, "method", "rate", "eff", "chg", "P_E", "P_FA", "P_MD", "chi cov/stg", "RS cov/stg")
 	for _, r := range rep.rows {
-		fmt.Fprintf(out, hdr, r.method, rateKey(r.rate),
+		fmt.Fprintf(out, hdr, r.method, r.key(),
 			fmt.Sprintf("%.4f", r.effRate), fmt.Sprintf("%.4f", r.chgRate),
 			fmt.Sprintf("%.4f ± %.4f", r.peMean, r.peStd),
 			fmt.Sprintf("%.4f", r.pfaMean), fmt.Sprintf("%.4f", r.pmdMean),
@@ -554,7 +646,7 @@ func writeCSV(path string, rep *report) error {
 	ff := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
 	for _, r := range rep.rows {
 		for _, s := range r.splits {
-			_ = w.Write([]string{r.method, rateKey(r.rate), ff(r.effRate), strconv.Itoa(s.split),
+			_ = w.Write([]string{r.method, r.key(), ff(r.effRate), strconv.Itoa(s.split),
 				strconv.Itoa(s.nTrain), strconv.Itoa(s.nTest), strconv.FormatInt(s.ensembleSeed, 10),
 				ff(s.pfa), ff(s.pmd), ff(s.pe)})
 		}

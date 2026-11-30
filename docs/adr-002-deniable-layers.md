@@ -19,10 +19,9 @@ wrote. They do not have the cover image.
 
 Deniability then reduces to one question: can they tell that pixels outside the
 decoy's set were modified? That is steganalysis of the hidden layer alone, at
-the hidden layer's embedding rate, which `stegbench` already measures (P_E ≈
-0.45 for a 64-byte block in a 512×512 single-channel carrier, lower for larger
-payloads). Deniability is never better than the hidden layer's
-undetectability.
+the hidden layer's embedding rate. Deniability is never better than the
+hidden layer's undetectability, and measured against a whole-image detector
+it is no worse either (see "Measured" below).
 
 Three things must not leak on top of that:
 
@@ -137,16 +136,51 @@ Make collisions impossible instead of unlikely.
   the bound stated above, but the analyst knows where to look and can use the
   clean group of single-payload images as a reference.
 
+## Measured: decoy only vs decoy + hidden
+
+`stegbench -layers` asks the deniability question directly. Both classes go
+through the real grouped encoder on 1 channel × 1 bit, BOSSbase 1.01 (all
+10,000 images, 512×512, 5 splits). The negative class is a 40-byte decoy
+alone (`steg.Encode`). The positive class is the same decoy size plus a
+hidden payload (`steg.EncodeLayers`). The detector is the whole-image SPAM +
+FLD ensemble. For comparison, the simulated lone LSB-matching payload at the
+hidden layer's rate, cover vs stego, on the same images:
+
+| Hidden payload | Hidden rate (bpp) | P_E decoy vs decoy + hidden | P_E lone payload |
+|---|---|---|---|
+| 60 B | 0.0031 | 0.4629 ± 0.0029 | 0.4572 ± 0.0020 |
+| 252 B | 0.0089 | 0.4031 ± 0.0021 | 0.3928 ± 0.0044 |
+| 1020 B | 0.0323 | 0.2737 ± 0.0048 | 0.2680 ± 0.0051 |
+| 4092 B | 0.1261 | 0.1397 ± 0.0037 | 0.1400 ± 0.0032 |
+| whole group | 0.4998 | 0.0450 ± 0.0023 | 0.0447 ± 0.0020 |
+
+The threat model's bound holds with equality. Against this detector,
+proving a hidden layer is as hard as detecting a lone payload of its size,
+within about 0.01. It is slightly harder for small payloads, where the decoy's
+changes add noise to both classes. The decoy neither covers for the hidden
+layer nor betrays it. In practice, deniability is a size budget: a hidden
+payload in the 64-byte block is near guessing, 256 bytes still mostly
+(0.40), and from 1 KiB up the detector is right most of the time in a
+512×512 single-channel carrier. Rate, not bytes, is what counts, so larger
+carriers and more channels stretch the budget. Full table, RS rates and
+caveats: README "Deniability".
+
 ## Open questions
 
-- **Class-wise steganalysis.** `stegbench` should measure the case above:
-  train on per-group features of single-payload vs decoy-plus-hidden images at
-  equal decoy size, across hidden sizes. That gives the hidden-layer size up to
-  which deniability holds in practice.
+- **A group-aware detector.** The measurement below uses whole-image SPAM,
+  which does not know the partition. An attacker who does could compute
+  features from one group at a time, or contrast the two groups of one image,
+  using the untouched group of a single-payload image as a built-in
+  reference. SPAM is built on neighbouring-pixel differences and the groups
+  are interleaved at random, so a per-group SPAM is not a direct
+  restriction; a principled version (for example, residuals computed on the
+  whole plane but histogrammed per group) is the next thing to try. Until it
+  is measured, the numbers below are an upper bound on how hard a hidden
+  layer is to prove.
 - **Embedding-rate consistency.** Whether the decoy should be padded to a
   larger bucket so that the total change count is consistent with the decoy
   alone. An adversary who estimates the embedding rate of the decoy's group
-  only sees the decoy; the other group's rate is the class-wise question above,
+  only sees the decoy; the other group's rate is the group-aware question above,
   so this may be moot. Measure before adding it.
 - **More layers.** More than two groups would cut each group's capacity
-  further and widen the class-wise signal; not planned.
+  further and widen the group-aware signal; not planned.

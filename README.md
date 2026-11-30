@@ -27,6 +27,7 @@
 - [Known limitations](#known-limitations)
 - [Steganalysis](#steganalysis)
   - [Trained detector: `stegbench`](#trained-detector-stegbench)
+  - [Deniability: decoy only vs decoy + hidden](#deniability-decoy-only-vs-decoy--hidden)
 - [Next steps](#next-steps)
 - [Roadmap](#roadmap)
 
@@ -175,7 +176,10 @@ one, and such an image offers no deniability.
 What deniability rests on: someone who has the decoy password can compute
 exactly which pixels the decoy uses. Whether the rest of the image was also
 modified is then a steganalysis question about the hidden payload alone, at
-its own embedding rate (see [Steganalysis](#steganalysis)). Keep the hidden
+its own embedding rate (see [Steganalysis](#deniability-decoy-only-vs-decoy--hidden)).
+Measured on BOSSbase, that is exactly as hard as detecting a lone payload of
+the same size: near guessing for a hidden payload of up to 60 bytes in a
+512×512 single-channel carrier, about 73% detection at 1 KiB. Keep the hidden
 payload small to keep that hard. Details and the threat model are in
 [ADR-002](docs/adr-002-deniable-layers.md).
 
@@ -390,20 +394,26 @@ Use `steg capacity -i <image>` to print a full table for all (channels × bits-p
 
 Benchmarks run on an AMD Ryzen 9 9950X3D (32 logical cores, Go 1.25, `GOMAXPROCS=32`). Key-derivation time (Argon2id, ~17 ms) dominates at small sizes.
 
-| Image | Payload | Encode seq | Encode par | Decode seq | Decode par |
-|---|---|---|---|---|---|
-| 100 × 100 | 1 KB | 16.6 ms | 16.7 ms | 16.7 ms | 16.6 ms |
-| 500 × 500 | 50 KB | 24.3 ms | 20.0 ms | 22.9 ms | 19.3 ms |
-| 2000 × 2000 | 500 KB | 162 ms | 65 ms | 147 ms | 55 ms |
-| 3840 × 2160 (4K) | 2 MB | 495 ms | 143 ms | 454 ms | 122 ms |
+Each size runs in both layouts. A grouped payload can use only one of the two halves of the carrier, so it gets half the full-layout payload, filling about the same fraction of what its layout holds.
 
-Both directions scale with `-P` on large images. What remains serial is Argon2id and the Fisher-Yates shuffle that builds the pixel order (about 90 ms at 4K); both are fixed by the format. The table predates the grouped layout. A grouped encode shuffles the partition and then the payload's group, about one and a half full-carrier shuffles; decode does the same, and for a full-layout image it shuffles the whole carrier once more after both groups fail. The cursor reads and writes the image's pixel bytes directly, and parallel workers own disjoint, pixel-aligned ranges of the order, so they need no lock.
+| Image | Layout | Payload | Encode seq | Encode par | Decode seq | Decode par |
+|---|---|---|---|---|---|---|
+| 100 × 100 | grouped | 512 B | 16.6 ms | 16.9 ms | 17.6 ms | 18.1 ms |
+| 100 × 100 | full | 1 KB | 16.7 ms | 16.8 ms | 17.5 ms | 17.0 ms |
+| 500 × 500 | grouped | 25 KB | 21.4 ms | 19.9 ms | 21.2 ms | 19.8 ms |
+| 500 × 500 | full | 50 KB | 22.4 ms | 19.6 ms | 24.6 ms | 22.2 ms |
+| 2000 × 2000 | grouped | 250 KB | 103 ms | 82 ms | 88 ms | 67 ms |
+| 2000 × 2000 | full | 500 KB | 100 ms | 56 ms | 151 ms | 113 ms |
+| 3840 × 2160 (4K) | grouped | 1 MB | 345 ms | 159 ms | 329 ms | 147 ms |
+| 3840 × 2160 (4K) | full | 2 MB | 519 ms | 137 ms | 613 ms | 274 ms |
+
+Both directions scale with `-P` on large images. What remains serial is Argon2id and the Fisher-Yates shuffles that build the pixel order (about 90 ms for a whole 4K carrier); both are fixed by the format. A grouped encode shuffles the public partition and then the payload's own group, and writes half as many bits as the full row, so at 4K it is faster sequentially and about the same in parallel. Decode does not know the layout and tries group 0, group 1, then full. A failed try costs mostly a group shuffle (under the wrong keys the container length decrypts to a random number, which almost always exceeds the capacity and is rejected before any payload is read), so a full-layout image is decode's worst case: about twice its encode time at 4K (274 ms vs 137 ms in parallel). A grouped image decodes after one or two tries depending on the group its payload landed in, which the encoder picks at random, so grouped decode times vary by up to one failed try between runs. The cursor reads and writes the image's pixel bytes directly, and parallel workers own disjoint, pixel-aligned ranges of the order, so they need no lock.
 
 Run the benchmarks yourself:
 
 ```bash
-go test ./steg/ -bench=BenchmarkEncodeBySize -benchtime=3s -benchmem
-go test ./steg/ -bench=BenchmarkDecodeBySize -benchtime=3s -benchmem
+go test ./steg/ -run '^$' -bench=BenchmarkEncodeBySize -benchtime=3s -benchmem
+go test ./steg/ -run '^$' -bench=BenchmarkDecodeBySize -benchtime=3s -benchmem
 ```
 
 ---
@@ -434,7 +444,7 @@ go test ./steg/ -bench=BenchmarkDecodeBySize -benchtime=3s -benchmem
 - **Resistance to brute force** — Argon2id with 64 MiB memory requirement makes offline dictionary attacks expensive, even on GPU hardware.
 - **Keystream uniqueness** — A fresh `crypto/rand` 16-byte salt is generated on every encode and stored in plaintext in the image header. Argon2id derives the cipher nonce from the password and this salt, so each encode produces a unique payload keystream even when the same password and carrier are reused.
 - **Pixel order** — The salt has to be found before any key exists, so the salt pixel positions are public by design: anyone can compute them from the image size and settings. Everything after them is placed by a Fisher-Yates shuffle keyed with Argon2id output, so recomputing the order for a guessed password costs a full KDF call (previously the order came from SHA-256 of the password, which made guesses cheap). With bounded padding the encoder writes only the stream prefix up to the end of the tag, so the pixels it touches are a pseudorandom subset spread over the whole image, and which subset depends on Argon2id output. Without the password an attacker cannot single out the pixels that carry data, only estimate how many there are. When the payload fills the carrier every pixel carries data and the order hides nothing about *where* it is.
-- **Deniability** — in the default layout a payload owns one of two disjoint pixel groups, chosen at random, whether or not a decoy occupies the other. An adversary given the decoy password can decode the decoy and compute which pixels it uses, but nothing in the format, the group choice or the layout distinguishes "decoy plus hidden payload" from "single payload": proving the hidden layer exists means detecting its modifications in the other group by steganalysis, at its own embedding rate. The group partition is public (it is keyed only by the salt), so an analyst knows which half to examine; the bound is the same, but see [ADR-002](docs/adr-002-deniable-layers.md) for what is still to be measured.
+- **Deniability** — in the default layout a payload owns one of two disjoint pixel groups, chosen at random, whether or not a decoy occupies the other. An adversary given the decoy password can decode the decoy and compute which pixels it uses, but nothing in the format, the group choice or the layout distinguishes "decoy plus hidden payload" from "single payload": proving the hidden layer exists means detecting its modifications in the other group by steganalysis, at its own embedding rate. Measured with a whole-image trained detector, telling decoy-only from decoy-plus-hidden images is as hard as detecting a lone payload of the hidden layer's size, no easier and no harder (see [Deniability](#deniability-decoy-only-vs-decoy--hidden)). The group partition is public (it is keyed only by the salt), so an analyst knows which half to examine; whether a group-aware detector does better is still open ([ADR-002](docs/adr-002-deniable-layers.md)).
 - **Payload size** — padding to a power-of-two bucket hides the size only to within a factor of two: a 31-byte and a 60-byte payload look the same, a 61-byte one does not; so do a 3,000-byte and a 4,000-byte one, but not a 5,000-byte one. With the 64-byte floor small sizes fall into buckets of 64, 128, 256, … bytes, so below 4 KiB they are distinguishable in finer steps than when an earlier build padded everything up to 4,092 bytes to one 4 KiB block. The bucket length is encrypted, so reading it needs the password, but the number of changed pixels grows with the bucket, so a steganalyst who can estimate the embedding rate learns roughly which bucket was used. The previous full-carrier padding hid the size completely, at the cost of maximal disturbance.
 
 ### What steg does not protect against
@@ -636,7 +646,7 @@ Two GitHub Actions workflows:
 | Images from earlier builds | Low | The pixel order changed and there is no format version field; an older image fails to decode exactly as with a wrong password. Decode it with the binary that created it. Images in the full layout written by the build just before the grouped layout still decode. |
 | Grouped images need this build | Medium | Default encodes now use the grouped layout, which older builds cannot read: they only know the full layout and report a wrong password. Use `--full` for an image an older build must decode. |
 | Default capacity is about half | Low | The default layout reserves a group for a possible decoy, so one payload can use only about half the carrier. `--full` restores the whole capacity at the cost of deniability; `encode` suggests it when a payload would fit. |
-| Deniability bounded by steganalysis | Medium | A decoy hides the existence of the other payload only as well as that payload's own pixel changes are hidden from steganalysis, and the analyst knows which group to examine. Small hidden payloads are much harder to detect than large ones (see [Steganalysis](#steganalysis)). |
+| Deniability bounded by steganalysis | Medium | A decoy hides the existence of the other payload only as well as that payload's own pixel changes are hidden from steganalysis, and the analyst knows which group to examine. Measured: as hard as detecting a lone payload of the hidden layer's size, P_E ≈ 0.46 at 60 bytes down to 0.14 at 4 KiB in a 512×512 single-channel carrier (see [Deniability](#deniability-decoy-only-vs-decoy--hidden)); a detector that uses the public partition has not been measured. |
 | Statistical steganalysis | Medium | At 1 bit per channel the encoder uses LSB matching, which chi-square and RS analysis (the tests in `steg detect`) do not see: a 1024×1536 photo reads `CLEAN` even when filled to capacity. A trained detector does see it. On BOSSbase (never-compressed grayscale) the SPAM + FLD ensemble reaches P_E ≈ 0.22 at 0.05 bits per pixel and ≈ 0.16 at 0.1, the same as for replacement; a short message, at the 64-byte padding floor, is 0.0035 bits per pixel in a 512×512 single-channel carrier, where the real encoder measures P_E ≈ 0.46, but medium and large payloads are still caught (P_E ≈ 0.27 at 1 KiB, 0.15 at 4 KiB; see [`stegbench`](#trained-detector-stegbench)). Stronger detectors than SPAM exist, so these are upper bounds on how hard the output is to detect. Adaptive embedding ([Next steps](#next-steps)) is the answer. With 2–8 bits per channel the encoder uses replacement, and a large payload is flagged by the built-in tests. |
 | Payload size only bucketed | Low | The padded block is a power-of-two bucket of at least 64 bytes, so the payload size is hidden only to within a factor of two, also for small payloads (64, 128, 256, … rather than one 4 KiB block as in earlier builds). The bucket is encrypted, but the number of changed pixels grows with it, so an embedding-rate estimate reveals it roughly. A payload that fills the carrier hides its size completely. |
 | Sender tag: key-compromise impersonation | Medium | Whoever steals a recipient's SSH private key can forge sender tags that recipient accepts, as if from anyone. Inherent to static Diffie-Hellman authentication; protect the key as you would for SSH. |
@@ -739,6 +749,36 @@ The real encoder matches the simulation. With the earlier 4 KiB floor, on 500 im
 4. **The bounded-padding floor mattered.** The original 4 KiB minimum block was 0.127 bpp in a 512×512 single-channel carrier, where P_E was about 0.15: caught most of the time, however short the message. The floor is now 64 bytes, 0.0035 bpp for a short message in the same carrier, where P_E is about 0.45–0.46 (see [Next steps](#done-lower-the-padding-floor)). Medium and large payloads are still detected: P_E 0.27 at 1 KiB, 0.15 at 4 KiB. In a 1024×1536 colour image with 3 channels a short message is now about 0.0002 bits per channel value (it was about 0.007 with the 4 KiB floor). That comparison is only indicative: a detector that uses the correlation between colour channels, a different cover source and any JPEG history in the carrier all change the picture.
 
 **Caveats.** BOSSbase is never-compressed, the easiest setting for the detector. The detector is trained on the same cover source and the same rate it is tested on, an idealised attacker. SPAM dates from 2010; stronger detectors (rich models such as SRM, convolutional networks) exist. The P_E values above are therefore an upper bound on how hard the output is to detect, not a guarantee.
+
+
+### Deniability: decoy only vs decoy + hidden
+
+The cover-vs-stego numbers above answer "is there a payload?". Deniability needs a different question: given an image that is known to hold a decoy, is there a second layer? `stegbench -layers` measures exactly that. Both classes go through the real grouped encoder, on 1 channel × 1 bit with the plane in R = G = B, as for `tool`. The negative class is `steg.Encode` with a 40-byte decoy (one layer, random group). The positive class is `steg.EncodeLayers` with the same decoy size plus a hidden payload. Everything else (SPAM + FLD ensemble, half/half splits by image) is as above.
+
+```bash
+go run ./cmd/stegbench -dir ~/datasets/bossbase/extracted/BOSSbase_1.01 -layers
+go run ./cmd/stegbench -dir ~/datasets/bossbase/extracted/BOSSbase_1.01 -layers -decoy 40 -hidden 60,252,1020,4092,max
+```
+
+**Results** on BOSSbase 1.01, all 10,000 images, 5 splits (20 min 49 s, 5.4 GB peak on the 32-thread machine; Argon2id dominates, at eleven calls per image). "Hidden rate" is the hidden layer's own stream (length, block, tag) in bits per pixel. "Changed" counts the pixels changed by decoy and hidden together. The `matching` column is the simulated lone payload at the same rate, from a separate cover-vs-stego run on the same images (44 s):
+
+| Hidden payload | Hidden rate (bpp) | Changed | P_E decoy vs decoy + hidden | P_E lone payload (`matching`) | RS decoy / layers |
+|---|---|---|---|---|---|
+| 60 B (64-byte block) | 0.0031 | 0.0033 | 0.4629 ± 0.0029 | 0.4572 ± 0.0020 | 0.019 / 0.020 |
+| 252 B | 0.0089 | 0.0062 | 0.4031 ± 0.0021 | 0.3928 ± 0.0044 | 0.019 / 0.021 |
+| 1020 B | 0.0323 | 0.0179 | 0.2737 ± 0.0048 | 0.2680 ± 0.0051 | 0.019 / 0.024 |
+| 4092 B | 0.1261 | 0.0648 | 0.1397 ± 0.0037 | 0.1400 ± 0.0032 | 0.019 / 0.044 |
+| whole group (16,336 B) | 0.4998 | 0.2516 | 0.0450 ± 0.0023 | 0.0447 ± 0.0020 | 0.019 / 0.071 |
+
+Chi-square flags none of either class. A 2,000-image run (4 min 14 s) gave the same picture (0.468, 0.410, 0.281, 0.151, 0.053).
+
+**What this shows:**
+
+1. **Proving a hidden layer is as hard as detecting a lone payload of the same size, and no harder.** At every size the decoy-vs-layers P_E is within about 0.01 of the lone-payload P_E at the same rate. It is slightly higher for small payloads, where the decoy's own changes add noise to both classes. The decoy neither hides the second layer nor gives it away. That is the bound the design promised ([ADR-002](docs/adr-002-deniable-layers.md)), now measured.
+2. **So deniability is a size budget.** A hidden payload that fits the 64-byte block (60 bytes) is near guessing (P_E 0.46); 256 bytes is 0.40; at 1 KiB the detector is right about 73% of the time, and at 4 KiB 86%. Filling the group is caught 95% of the time. Keep the hidden payload small, and the carrier large: the rate, not the byte count, is what matters.
+3. **RS starts to notice large hidden layers** (4.4% and 7.1% flagged vs 1.9% for decoy-only), as it does for lone matching payloads. Chi-square stays blind.
+
+**Limitation: this attacker ignores the partition.** The detector computes SPAM over the whole plane. But the split into groups is public (keyed only by the salt), so a group-aware attacker knows which pixels could hold a second layer. They might compute features from one group at a time, or contrast the two groups of the same image, using the untouched group of a single-payload image as a built-in reference. SPAM is built on neighbouring-pixel differences and the groups are interleaved at random, so the per-group version of these features is not straightforward. Whether such an attacker beats the numbers above is an open question (see ADR-002). Until it is measured, treat the table as an upper bound on how hard a hidden layer is to prove, on top of the BOSSbase and SPAM caveats above.
 
 ---
 
@@ -843,10 +883,15 @@ The carrier is split into two disjoint pixel groups; a payload owns one, a
 decoy can take the other, and a single payload sits in a random group so the
 two cases look alike. Design, threat model and the measurements that ruled
 out the format-free alternative are in
-[ADR-002](docs/adr-002-deniable-layers.md). Still to measure: whether a
-trained detector that looks at each group separately can tell decoy-plus-hidden
-images from single-payload ones at equal decoy size (`stegbench` needs a
-class-wise mode for that).
+[ADR-002](docs/adr-002-deniable-layers.md).
+
+**Measured effect:** `stegbench -layers` on all 10,000 BOSSbase images:
+telling decoy-only from decoy-plus-hidden images is exactly as hard as
+detecting a lone payload of the hidden layer's size (P_E 0.46 at 60 bytes,
+0.27 at 1 KiB, 0.14 at 4 KiB; see
+[Deniability](#deniability-decoy-only-vs-decoy--hidden)). Still open: a
+detector that exploits the public partition, looking at each group
+separately.
 
 ### 1. Adaptive embedding
 
