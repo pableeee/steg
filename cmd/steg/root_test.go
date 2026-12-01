@@ -271,7 +271,7 @@ func TestWriteVerifiedCatchesLossyOutput(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			err := writeVerified(out, cimg, []byte(testPass), payload, 1, 3, false)
+			err := writeVerified(out, cimg, []byte(testPass), payload, 1, 3, false, nil)
 			if err == nil || !strings.Contains(err.Error(), "verification failed") {
 				t.Fatalf("want verification failure, got %v", err)
 			}

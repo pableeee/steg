@@ -48,7 +48,10 @@ var (
 		inputImage,
 		inputMessage,
 		outputImage,
-		key string
+		key,
+		authKey,
+		to,
+		toGithub string
 	}{}
 
 	decodeCmd = &cobra.Command{
@@ -64,7 +67,11 @@ var (
 	decoderFlags = struct {
 		inputFile,
 		outputFile,
-		key string
+		key,
+		authKey,
+		from,
+		fromGithub string
+		allowUnverified bool
 	}{}
 
 	capacityCmd = &cobra.Command{
@@ -112,6 +119,12 @@ func init() {
 	encodeCmd.Flags().BoolVarP(&parallel, "parallel", "P", false, "use parallel encode")
 	encodeCmd.Flags().IntVarP(&bitsPerChannel, "bits-per-channel", "b", 1, "number of LSBs to use per color channel (1-8)")
 	encodeCmd.Flags().IntVarP(&channels, "channels", "c", 3, "number of color channels to use: 1=R, 2=R+G, 3=R+G+B")
+	encodeCmd.Flags().StringVar(&encoderFlags.authKey, "auth-key", "",
+		"sender's ssh-ed25519 private key: add a deniable sender tag (needs --to or --to-github)")
+	encodeCmd.Flags().StringVar(&encoderFlags.to, "to", "",
+		"file with the recipient's ssh-ed25519 public key (authorized_keys format, exactly one ed25519 key)")
+	encodeCmd.Flags().StringVar(&encoderFlags.toGithub, "to-github", "",
+		"GitHub user whose single ssh-ed25519 key is the recipient's")
 	encodeCmd.MarkFlagRequired("input_image")
 	encodeCmd.MarkFlagRequired("input_file")
 	encodeCmd.MarkFlagRequired("output_image")
@@ -130,6 +143,14 @@ func init() {
 	decodeCmd.Flags().BoolVarP(&parallel, "parallel", "P", false, "use parallel decode")
 	decodeCmd.Flags().IntVarP(&bitsPerChannel, "bits-per-channel", "b", 1, "number of LSBs to use per color channel (1-8)")
 	decodeCmd.Flags().IntVarP(&channels, "channels", "c", 3, "number of color channels to use: 1=R, 2=R+G, 3=R+G+B")
+	decodeCmd.Flags().StringVar(&decoderFlags.authKey, "auth-key", "",
+		"recipient's ssh-ed25519 private key: check the sender tag (needs --from or --from-github)")
+	decodeCmd.Flags().StringVar(&decoderFlags.from, "from", "",
+		"file with the possible senders' public keys (authorized_keys format)")
+	decodeCmd.Flags().StringVar(&decoderFlags.fromGithub, "from-github", "",
+		"GitHub user whose ssh-ed25519 keys are the possible senders")
+	decodeCmd.Flags().BoolVar(&decoderFlags.allowUnverified, "allow-unverified", false,
+		"write the payload even if the sender tag does not verify (prints a warning)")
 	decodeCmd.MarkFlagRequired("input_image")
 	decodeCmd.MarkFlagRequired("output_file")
 
@@ -303,15 +324,27 @@ func checkCarrierAlpha(carrier image.Image, carrierPath string) error {
 
 // decodeFromFile reads the image at path and extracts the hidden payload. It
 // is the single decode path shared by `steg decode` and encode verification.
-func decodeFromFile(path string, pass []byte, bpc, ch int, par bool) ([]byte, error) {
+// With a verifier v it also checks the sender tag and returns the index of
+// the matching key (see steg.DecodeAuth); without one the index is -1.
+func decodeFromFile(path string, pass []byte, bpc, ch int, par bool, v steg.Verifier) ([]byte, int, error) {
 	src, err := decodeImage(path)
 	if err != nil {
-		return nil, err
+		return nil, -1, err
 	}
+	m := toDrawImage(src)
+	switch {
+	case v != nil && par:
+		return steg.DecodeAuthParallel(m, pass, bpc, ch, v)
+	case v != nil:
+		return steg.DecodeAuth(m, pass, bpc, ch, v)
+	}
+	var b []byte
 	if par {
-		return steg.DecodeParallel(toDrawImage(src), pass, bpc, ch)
+		b, err = steg.DecodeParallel(m, pass, bpc, ch)
+	} else {
+		b, err = steg.Decode(m, pass, bpc, ch)
 	}
-	return steg.Decode(toDrawImage(src), pass, bpc, ch)
+	return b, -1, err
 }
 
 // createTempSibling creates a new file next to path whose name keeps path's
@@ -344,8 +377,10 @@ func createTempSibling(path string, perm os.FileMode) (*os.File, error) {
 // file decodes back to payload. The image goes to a temporary sibling first;
 // it is re-read through decodeFromFile and compared byte for byte, and only
 // then renamed onto outPath. On any failure the temporary file is removed and
-// a pre-existing file at outPath is left untouched.
-func writeVerified(outPath string, img image.Image, pass, payload []byte, bpc, ch int, par bool) (err error) {
+// a pre-existing file at outPath is left untouched. With auth, the written
+// file must also carry the sender tag for auth's recipient.
+func writeVerified(outPath string, img image.Image, pass, payload []byte, bpc, ch int, par bool,
+	auth *steg.SenderAuth) (err error) {
 	tmp, err := createTempSibling(outPath, 0666)
 	if err != nil {
 		return fmt.Errorf("unable to create output file: %w", err)
@@ -369,7 +404,11 @@ func writeVerified(outPath string, img image.Image, pass, payload []byte, bpc, c
 		return fmt.Errorf("unable to write output image: %w", err)
 	}
 
-	got, derr := decodeFromFile(tmpName, pass, bpc, ch, par)
+	var v steg.Verifier
+	if auth != nil {
+		v = auth
+	}
+	got, index, derr := decodeFromFile(tmpName, pass, bpc, ch, par, v)
 	if derr != nil {
 		err = fmt.Errorf("verification failed: the written image does not decode (%v); "+
 			"output not written", derr)
@@ -377,6 +416,11 @@ func writeVerified(outPath string, img image.Image, pass, payload []byte, bpc, c
 	}
 	if !bytes.Equal(got, payload) {
 		err = fmt.Errorf("verification failed: the written image decodes to different data; " +
+			"output not written")
+		return err
+	}
+	if auth != nil && index != 0 {
+		err = fmt.Errorf("verification failed: the written image does not carry the sender tag; " +
 			"output not written")
 		return err
 	}
@@ -451,6 +495,9 @@ func runEncode() error {
 	if err := checkOutputExt(encoderFlags.outputImage); err != nil {
 		return err
 	}
+	if err := checkEncodeAuthFlags(); err != nil {
+		return err
+	}
 
 	// Load and check the carrier before prompting for a password, so an
 	// unusable carrier fails fast.
@@ -469,22 +516,42 @@ func runEncode() error {
 		return err
 	}
 
+	// Keys are loaded (and GitHub queried) before the password prompt, so a
+	// missing key or an unknown user fails fast. Check the size first: an
+	// authenticated payload needs room for the tag.
+	auth, err := resolveSenderAuth()
+	if err != nil {
+		return err
+	}
+	if auth != nil {
+		if c := steg.AuthCapacityBytes(src, bitsPerChannel, channels); len(payload) > c {
+			return fmt.Errorf("payload too large to authenticate (%d bytes, capacity %d bytes with the %d-byte sender tag)",
+				len(payload), c, steg.AuthTagSize)
+		}
+	}
+
 	pass, err := resolvePassword(encoderFlags.key, true)
 	if err != nil {
 		return err
 	}
 
 	cimg := toDrawImage(src)
-	if parallel {
-		err = steg.EncodeParallel(cimg, pass, bytes.NewReader(payload), bitsPerChannel, channels)
-	} else {
-		err = steg.Encode(cimg, pass, bytes.NewReader(payload), bitsPerChannel, channels)
+	r := bytes.NewReader(payload)
+	switch {
+	case auth != nil && parallel:
+		err = steg.EncodeAuthParallel(cimg, pass, r, bitsPerChannel, channels, *auth)
+	case auth != nil:
+		err = steg.EncodeAuth(cimg, pass, r, bitsPerChannel, channels, *auth)
+	case parallel:
+		err = steg.EncodeParallel(cimg, pass, r, bitsPerChannel, channels)
+	default:
+		err = steg.Encode(cimg, pass, r, bitsPerChannel, channels)
 	}
 	if err != nil {
 		return err
 	}
 
-	return writeVerified(encoderFlags.outputImage, cimg, pass, payload, bitsPerChannel, channels, parallel)
+	return writeVerified(encoderFlags.outputImage, cimg, pass, payload, bitsPerChannel, channels, parallel, auth)
 }
 
 func runDecode() error {
@@ -495,6 +562,14 @@ func runDecode() error {
 		return fmt.Errorf("--channels must be between 1 and 3, got %d", channels)
 	}
 
+	if err := checkDecodeAuthFlags(); err != nil {
+		return err
+	}
+	check, err := resolveRecipientCheck()
+	if err != nil {
+		return err
+	}
+
 	pass, err := resolvePassword(decoderFlags.key, false)
 	if err != nil {
 		return err
@@ -502,9 +577,19 @@ func runDecode() error {
 
 	// Decode before touching the output path: a wrong password must not leave a
 	// truncated or empty file behind.
-	b, err := decodeFromFile(decoderFlags.inputFile, pass, bitsPerChannel, channels, parallel)
+	var v steg.Verifier
+	if check != nil {
+		v = check.senders
+	}
+	b, index, err := decodeFromFile(decoderFlags.inputFile, pass, bitsPerChannel, channels, parallel, v)
 	if err != nil {
 		return err
+	}
+	if check != nil {
+		// An unverified payload is not written unless --allow-unverified.
+		if err := check.report(index); err != nil {
+			return err
+		}
 	}
 
 	return writeSecretFile(decoderFlags.outputFile, b)

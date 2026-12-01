@@ -352,6 +352,32 @@ If `R > cap` encode fails ("payload too large"). If `cap ≤ 0` encode fails
 ("image too small to hold any payload"). The padding is encrypted like
 everything else, so on the image it is indistinguishable from payload.
 
+### 8.1 Sender tag (optional)
+
+**Files:** `steg/auth.go`, `sshkey/` (design: `docs/adr-003-deniable-sender-auth.md`)
+
+An authenticated encode (`EncodeAuth`) reserves the first 16 bytes of the
+padding for a sender tag:
+
+```
+paddedBlock = LE32(R) ‖ payload ‖ tag[16] ‖ crypto/rand bytes   // length paddedSize(R + 16, cap)
+
+ss      = X25519(senderPriv, recipientPub) = X25519(recipientPriv, senderPub)
+authKey = HKDF-SHA256(ikm = ss, salt = randomSalt (16 B, section 3),
+                      info = "github.com/pableeee/steg sender auth v1" ‖ senderPub ‖ recipientPub)
+tag     = HMAC-SHA256(authKey, payload)[0:16]
+```
+
+Public keys are the 32-byte X25519 encodings, converted from `ssh-ed25519`
+keys: private scalar = clamp(SHA-512(seed)[0:32]); public u = (1 + y) / (1 − y)
+mod 2^255 − 19, from the Edwards y coordinate. The encoder requires
+`R + 16 ≤ cap` (`AuthCapacityBytes`). A verifier recomputes the tag for each
+candidate sender and compares the 16 bytes after the payload in constant
+time; a block with fewer than 16 bytes after the payload carries no tag. This
+is not part of the format: the bytes are padding to every other decoder.
+
+### 8.2 Compatibility
+
 The bucket is an encoder choice, not part of the format: the decoder accepts
 any `L` with `4 + R ≤ L ≤ cap + 4` (section 7). Images written by the previous
 encoder, which always used `L = cap + 4`, decode unchanged, and that encoder's
