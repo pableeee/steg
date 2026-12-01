@@ -24,12 +24,12 @@ func TestDecoyFeaturesSeeHiddenLayer(t *testing.T) {
 	if _, err := embedDecoy(single, cover, w, h, 20, rng); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := planLayers(w, h, hiddenMax)
+	plan, err := planLayers(w, h, hiddenMax, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	layered := make([]uint8, w*h)
-	if _, err := embedLayers(layered, cover, w, h, 20, plan, rng); err != nil {
+	if _, err := embedLayers(layered, cover, w, h, plan, rng); err != nil {
 		t.Fatal(err)
 	}
 	zeroDiff := func(pix []uint8, kind string) float64 {

@@ -260,7 +260,7 @@ func TestPlanLayers512(t *testing.T) {
 		hiddenMax: capacity + 4, capacity: capacity + 4,
 	}
 	for hidden, block := range want {
-		p, err := planLayers(w, h, hidden)
+		p, err := planLayers(w, h, hidden, decoyMatch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,11 +271,61 @@ func TestPlanLayers512(t *testing.T) {
 			t.Fatalf("hidden %d: effRate %v, want %v", hidden, p.effRate, got)
 		}
 	}
-	if p, _ := planLayers(w, h, hiddenMax); p.hiddenLen != capacity {
+	if p, _ := planLayers(w, h, hiddenMax, hiddenMax); p.hiddenLen != capacity || p.decoyLen != capacity {
 		t.Fatalf("max: hidden %d, want the group capacity %d", p.hiddenLen, capacity)
 	}
-	if _, err := planLayers(w, h, capacity+1); err == nil {
+	if _, err := planLayers(w, h, capacity+1, 0); err == nil {
 		t.Fatal("a hidden payload larger than a group was accepted")
+	}
+}
+
+func TestPlanLayersDecoy(t *testing.T) {
+	const w, h = 512, 512
+	capacity := steg.CapacityForDims(w, h, 1, 1)
+	for _, tc := range []struct{ hidden, decoy, want int }{
+		{1020, decoyMatch, 1020}, {hiddenMax, decoyMatch, capacity},
+		{60, hiddenMax, capacity}, {60, 40, 40},
+	} {
+		p, err := planLayers(w, h, tc.hidden, tc.decoy)
+		if err != nil || p.decoyLen != tc.want {
+			t.Fatalf("hidden %d, decoy %d: decoyLen %d, err %v; want %d", tc.hidden, tc.decoy, p.decoyLen, err, tc.want)
+		}
+	}
+	if _, err := planLayers(w, h, 60, capacity+1); err == nil {
+		t.Fatal("a decoy larger than a group was accepted")
+	}
+}
+
+// planGrouped picks the bucket whose single-payload grouped stream (salt
+// included) is closest to the rate, and embedGrouped decodes back.
+func TestPlanAndEmbedGrouped(t *testing.T) {
+	const w, h = 512, 512
+	capacity := steg.CapacityForDims(w, h, 1, 1)
+	for rate, block := range map[float64]int{
+		0.0035: 64, 0.0094: 256, 0.0328: 1024, 0.1265: 4096, 0.4998: capacity + 4,
+	} {
+		p, err := planGrouped(w, h, rate)
+		if err != nil || p.block != block {
+			t.Fatalf("rate %v: block %d, err %v; want %d", rate, p.block, err, block)
+		}
+	}
+
+	const sw, sh = 128, 128
+	cover := make([]uint8, sw*sh)
+	crng := rand.New(rand.NewPCG(5, 6))
+	for i := range cover {
+		cover[i] = uint8(crng.IntN(256))
+	}
+	p, err := planGrouped(sw, sh, 0.05)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := make([]uint8, len(cover))
+	if _, err := embedGrouped(dst, cover, sw, sh, p, rand.New(rand.NewPCG(7, 8))); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := steg.Decode(planeImage(dst, sw, sh), toolPassword, 1, 1); err != nil || len(got) != p.payloadLen {
+		t.Fatalf("grouped plane: %d bytes, err %v; want %d", len(got), err, p.payloadLen)
 	}
 }
 
@@ -304,12 +354,12 @@ func TestEmbedLayersMatchesPlan(t *testing.T) {
 	}
 
 	for _, hidden := range []int{60, 1020, hiddenMax} {
-		plan, err := planLayers(w, h, hidden)
+		plan, err := planLayers(w, h, hidden, decoyLen)
 		if err != nil {
 			t.Fatal(err)
 		}
 		dst := make([]uint8, len(cover))
-		changed, err := embedLayers(dst, cover, w, h, decoyLen, plan, rand.New(rand.NewPCG(3, 4)))
+		changed, err := embedLayers(dst, cover, w, h, plan, rand.New(rand.NewPCG(3, 4)))
 		if err != nil {
 			t.Fatal(err)
 		}

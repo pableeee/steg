@@ -291,7 +291,7 @@ func TestParseFlagsLayers(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []int{60, 252, 1020, 4092, hiddenMax}
-	if !cfg.layers || cfg.decoy != 40 || !slices.Equal(cfg.hidden, want) {
+	if !cfg.layers || cfg.decoy != decoyMatch || !slices.Equal(cfg.hidden, want) {
 		t.Fatalf("defaults: layers %v, decoy %d, hidden %v", cfg.layers, cfg.decoy, cfg.hidden)
 	}
 	cells := cfg.cells()
@@ -308,7 +308,7 @@ func TestEndToEndLayers(t *testing.T) {
 	}
 	const n, size = 40, 96
 	dir := synthCorpus(t, n, size)
-	cfg, err := parseFlags([]string{"-dir", dir, "-layers", "-decoy", "20", "-hidden", "60,max",
+	cfg, err := parseFlags([]string{"-dir", dir, "-layers", "-decoy", "match", "-hidden", "60,max",
 		"-splits", "2", "-seed", "3", "-workers", "4", "-learners", "11", "-progress=false"})
 	if err != nil {
 		t.Fatal(err)
@@ -350,7 +350,7 @@ func TestEndToEndLayersFeatures(t *testing.T) {
 	}
 	const n, size = 40, 96
 	dir := synthCorpus(t, n, size)
-	cfg, err := parseFlags([]string{"-dir", dir, "-layers", "-decoy", "20", "-hidden", "max",
+	cfg, err := parseFlags([]string{"-dir", dir, "-layers", "-decoy", "max", "-hidden", "max",
 		"-features", "spam,group,decoy", "-splits", "2", "-seed", "3", "-workers", "4",
 		"-learners", "11", "-progress=false"})
 	if err != nil {
@@ -398,6 +398,7 @@ func TestParseFlags(t *testing.T) {
 		{"-dir", "x", "-layers", "-hidden", "60,60"},
 		{"-dir", "x", "-layers", "-hidden", "-5"},
 		{"-dir", "x", "-layers", "-decoy", "-1"},
+		{"-dir", "x", "-layers", "-decoy", "some"},
 		{"-dir", "x", "-layers", "-features", "spam,spam"},
 		{"-dir", "x", "-layers", "-features", "cnn"},
 		{"-dir", "x", "-features", "group"},
