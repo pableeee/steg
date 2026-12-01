@@ -98,6 +98,68 @@ func TestAuthRejectsWrongSenderAndUnauthenticated(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// The tag works in the full layout too, sequential and parallel.
+func TestAuthFullLayout(t *testing.T) {
+	sender, recipient := x25519Key(t), x25519Key(t)
+	auth := steg.SenderAuth{Sender: sender, Recipient: recipient.PublicKey()}
+	verify := steg.Senders{Recipient: recipient, Candidates: []*ecdh.PublicKey{sender.PublicKey()}}
+	for _, enc := range []encodeAuthFn{steg.EncodeFullAuth, steg.EncodeFullAuthParallel} {
+		for _, dec := range []decodeAuthFn{steg.DecodeAuth, steg.DecodeAuthParallel} {
+			m := noisyImage(64, 64, 11)
+			// Larger than a group: only the full layout holds it.
+			payload := bytes.Repeat([]byte("f"), steg.AuthCapacityBytes(m, 1, 3)+100)
+			require.NoError(t, enc(m, []byte("pw"), bytes.NewReader(payload), 1, 3, auth))
+			got, i, err := dec(m, []byte("pw"), 1, 3, verify)
+			require.NoError(t, err)
+			assert.Equal(t, payload, got)
+			assert.Equal(t, 0, i)
+		}
+	}
+
+	m := noisyImage(32, 32, 12)
+	capAuth := steg.FullAuthCapacityBytes(m, 1, 3)
+	require.Equal(t, steg.FullCapacityBytes(m, 1, 3)-steg.AuthTagSize, capAuth)
+	require.NoError(t, steg.EncodeFullAuth(m, []byte("pw"), bytes.NewReader(make([]byte, capAuth)), 1, 3, auth))
+	m = noisyImage(32, 32, 13)
+	err := steg.EncodeFullAuth(m, []byte("pw"), bytes.NewReader(make([]byte, capAuth+1)), 1, 3, auth)
+	assert.ErrorContains(t, err, "too large to authenticate")
+}
+
+// With a decoy, only the hidden (main) payload carries the tag: the decoy
+// decodes as usual and does not verify.
+func TestAuthLayers(t *testing.T) {
+	sender, recipient := x25519Key(t), x25519Key(t)
+	auth := steg.SenderAuth{Sender: sender, Recipient: recipient.PublicKey()}
+	verify := steg.Senders{Recipient: recipient, Candidates: []*ecdh.PublicKey{sender.PublicKey()}}
+	type layersAuthFn func(draw.Image, steg.Layer, steg.Layer, int, int, steg.SenderAuth) error
+	for _, enc := range []layersAuthFn{steg.EncodeLayersAuth, steg.EncodeLayersAuthParallel} {
+		m := noisyImage(96, 96, 14)
+		decoy := steg.Layer{Pass: []byte("decoy"), Payload: []byte("shopping list")}
+		hidden := steg.Layer{Pass: []byte("hidden"), Payload: bytes.Repeat([]byte("h"), 300)}
+		require.NoError(t, enc(m, decoy, hidden, 1, 3, auth))
+
+		got, i, err := steg.DecodeAuth(m, hidden.Pass, 1, 3, verify)
+		require.NoError(t, err)
+		assert.Equal(t, hidden.Payload, got)
+		assert.Equal(t, 0, i, "hidden layer not authenticated")
+
+		got, i, err = steg.DecodeAuth(m, decoy.Pass, 1, 3, verify)
+		require.NoError(t, err)
+		assert.Equal(t, decoy.Payload, got)
+		assert.Equal(t, -1, i, "decoy layer authenticated")
+	}
+
+	// The hidden layer must leave room for the tag; the decoy need not.
+	m := noisyImage(32, 32, 15)
+	c := steg.CapacityBytes(m, 1, 3)
+	err := steg.EncodeLayersAuth(m, steg.Layer{Pass: []byte("d"), Payload: make([]byte, c)},
+		steg.Layer{Pass: []byte("h"), Payload: make([]byte, c-steg.AuthTagSize+1)}, 1, 3, auth)
+	assert.ErrorContains(t, err, "too large to authenticate")
+	m = noisyImage(32, 32, 16)
+	require.NoError(t, steg.EncodeLayersAuth(m, steg.Layer{Pass: []byte("d"), Payload: make([]byte, c)},
+		steg.Layer{Pass: []byte("h"), Payload: make([]byte, c-steg.AuthTagSize)}, 1, 3, auth))
+}
+
 // A payload from S to R must not verify as one from R to S, although both
 // share the same Diffie-Hellman secret.
 func TestAuthReflection(t *testing.T) {

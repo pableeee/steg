@@ -84,6 +84,7 @@ func (f authFixture) encodeAuth(t *testing.T, par bool, set func()) error {
 	encoderFlags.key = testPass
 	// The flags are globals: clear the authentication ones a previous call set.
 	encoderFlags.authKey, encoderFlags.to, encoderFlags.toGithub = "", "", ""
+	encoderFlags.full, encoderFlags.decoyInput, encoderFlags.decoyKey = false, "", ""
 	set()
 	return runEncode()
 }
@@ -129,6 +130,44 @@ func TestAuthCLIRoundTrip(t *testing.T) {
 		got, err = decodeFile(t, f.out, par, 1, 3)
 		if err != nil || string(got) != string(f.payload) {
 			t.Fatalf("parallel=%v: plain decode: %v", par, err)
+		}
+	}
+}
+
+// --auth-key works with --full, and with --decoy-input it tags the main
+// (hidden) payload only.
+func TestAuthCLILayouts(t *testing.T) {
+	for _, par := range []bool{false, true} {
+		f := newAuthFixture(t)
+		fromAlice := func() { decoderFlags.authKey, decoderFlags.from = f.bob.privPath, f.alice.pubPath }
+
+		if err := f.encodeAuth(t, par, func() {
+			encoderFlags.authKey, encoderFlags.to = f.alice.privPath, f.bob.pubPath
+			encoderFlags.full = true
+		}); err != nil {
+			t.Fatalf("parallel=%v: --full encode: %v", par, err)
+		}
+		if got, _, err := f.decodeAuth(t, par, fromAlice); err != nil || string(got) != string(f.payload) {
+			t.Fatalf("parallel=%v: --full decode: %v", par, err)
+		}
+
+		decoyPath := filepath.Join(f.dir, "decoy.txt")
+		if err := os.WriteFile(decoyPath, []byte("nothing here"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.encodeAuth(t, par, func() {
+			encoderFlags.authKey, encoderFlags.to = f.alice.privPath, f.bob.pubPath
+			encoderFlags.decoyInput, encoderFlags.decoyKey = decoyPath, "decoy pass"
+		}); err != nil {
+			t.Fatalf("parallel=%v: decoy encode: %v", par, err)
+		}
+		if got, _, err := f.decodeAuth(t, par, fromAlice); err != nil || string(got) != string(f.payload) {
+			t.Fatalf("parallel=%v: hidden layer decode: %v", par, err)
+		}
+		// The decoy carries no tag.
+		_, _, err := f.decodeAuth(t, par, func() { fromAlice(); decoderFlags.key = "decoy pass" })
+		if err == nil || !strings.Contains(err.Error(), "not authenticated") {
+			t.Fatalf("parallel=%v: decoy: got %v, want a not-authenticated error", par, err)
 		}
 	}
 }
