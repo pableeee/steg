@@ -339,6 +339,40 @@ func TestEndToEndLayers(t *testing.T) {
 	}
 }
 
+// TestEndToEndLayersFeatures runs every attacker on one hidden size: the rows
+// share the embedding (same rates) and the spam row keeps its old label.
+func TestEndToEndLayersFeatures(t *testing.T) {
+	if testing.Short() {
+		t.Skip("end-to-end benchmark run skipped in -short mode")
+	}
+	const n, size = 40, 96
+	dir := synthCorpus(t, n, size)
+	cfg, err := parseFlags([]string{"-dir", dir, "-layers", "-decoy", "20", "-hidden", "max",
+		"-features", "spam,group,decoy", "-splits", "2", "-seed", "3", "-workers", "4",
+		"-learners", "11", "-progress=false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, warn bytes.Buffer
+	rep, err := run(cfg, &out, &warn)
+	if err != nil {
+		t.Fatalf("run: %v\nstderr:\n%s", err, warn.String())
+	}
+	t.Logf("\n%s", out.String())
+	keys := []string{"max", "max/group", "max/decoy"}
+	if len(rep.rows) != len(keys) {
+		t.Fatalf("%d rows, want %d", len(rep.rows), len(keys))
+	}
+	for i, r := range rep.rows {
+		if r.key() != keys[i] {
+			t.Fatalf("row %d is %s, want %s", i, r.key(), keys[i])
+		}
+		if r.chgRate != rep.rows[0].chgRate || r.effRate != rep.rows[0].effRate {
+			t.Fatalf("row %s embedded differently from %s", r.key(), rep.rows[0].key())
+		}
+	}
+}
+
 func TestParseFlags(t *testing.T) {
 	cfg, err := parseFlags([]string{"-dir", "x"})
 	if err != nil {
@@ -361,6 +395,9 @@ func TestParseFlags(t *testing.T) {
 		{"-dir", "x", "-layers", "-hidden", "60,60"},
 		{"-dir", "x", "-layers", "-hidden", "-5"},
 		{"-dir", "x", "-layers", "-decoy", "-1"},
+		{"-dir", "x", "-layers", "-features", "spam,spam"},
+		{"-dir", "x", "-layers", "-features", "cnn"},
+		{"-dir", "x", "-features", "group"},
 	} {
 		if _, err := parseFlags(bad); err == nil {
 			t.Fatalf("parseFlags(%q) accepted", bad)
