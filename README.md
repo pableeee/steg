@@ -399,16 +399,16 @@ Each size runs in both layouts. A grouped payload can use only one of the two ha
 
 | Image | Layout | Payload | Encode seq | Encode par | Decode seq | Decode par |
 |---|---|---|---|---|---|---|
-| 100 × 100 | grouped | 512 B | 16.6 ms | 16.9 ms | 17.6 ms | 18.1 ms |
-| 100 × 100 | full | 1 KB | 16.7 ms | 16.8 ms | 17.5 ms | 17.0 ms |
-| 500 × 500 | grouped | 25 KB | 21.4 ms | 19.9 ms | 21.2 ms | 19.8 ms |
-| 500 × 500 | full | 50 KB | 22.4 ms | 19.6 ms | 24.6 ms | 22.2 ms |
-| 2000 × 2000 | grouped | 250 KB | 103 ms | 82 ms | 88 ms | 67 ms |
-| 2000 × 2000 | full | 500 KB | 100 ms | 56 ms | 151 ms | 113 ms |
-| 3840 × 2160 (4K) | grouped | 1 MB | 345 ms | 159 ms | 329 ms | 147 ms |
-| 3840 × 2160 (4K) | full | 2 MB | 519 ms | 137 ms | 613 ms | 274 ms |
+| 100 × 100 | grouped | 512 B | 18.7 ms | 18.6 ms | 17.9 ms | 17.4 ms |
+| 100 × 100 | full | 1 KB | 17.3 ms | 18.2 ms | 17.5 ms | 17.5 ms |
+| 500 × 500 | grouped | 25 KB | 20.5 ms | 19.3 ms | 20.7 ms | 19.3 ms |
+| 500 × 500 | full | 50 KB | 22.4 ms | 19.7 ms | 22.7 ms | 19.9 ms |
+| 2000 × 2000 | grouped | 250 KB | 67 ms | 45 ms | 62 ms | 38 ms |
+| 2000 × 2000 | full | 500 KB | 77 ms | 41 ms | 93 ms | 54 ms |
+| 3840 × 2160 (4K) | grouped | 1 MB | 326 ms | 130 ms | 295 ms | 103 ms |
+| 3840 × 2160 (4K) | full | 2 MB | 542 ms | 145 ms | 563 ms | 185 ms |
 
-Both directions scale with `-P` on large images. What remains serial is Argon2id and the Fisher-Yates shuffles that build the pixel order (about 90 ms for a whole 4K carrier); both are fixed by the format. A grouped encode shuffles the public partition and then the payload's own group, and writes half as many bits as the full row, so at 4K it is faster sequentially and about the same in parallel. Decode does not know the layout and tries group 0, group 1, then full. A failed try costs mostly a group shuffle (under the wrong keys the container length decrypts to a random number, which almost always exceeds the capacity and is rejected before any payload is read), so a full-layout image is decode's worst case: about twice its encode time at 4K (274 ms vs 137 ms in parallel). A grouped image decodes after one or two tries depending on the group its payload landed in, which the encoder picks at random, so grouped decode times vary by up to one failed try between runs. The cursor reads and writes the image's pixel bytes directly, and parallel workers own disjoint, pixel-aligned ranges of the order, so they need no lock.
+Medians of 8 interleaved runs (`-benchtime 10x`), on an otherwise idle machine. Both directions scale with `-P` on large images. What remains serial is Argon2id and the Fisher-Yates shuffles that build the pixel order; both are fixed by the format, but the code runs only the part of each shuffle a stream reaches. A Fisher-Yates step i only touches position i and a later one, so after t steps the first t positions are final: the encoder shuffles only as many pixels as its container covers, and the decoder first shuffles only the pixels of the 4-byte length field and continues only if the length is plausible (`cursors.Shuffler`). The grouped layout adds the public partition of the carrier, which depends only on the salt and runs concurrently with Argon2id; it needs half its steps for group 0 and all of them for group 1, and the encoder picks the group at random, which is why grouped times vary more between runs. At 2000 × 2000 grouped parallel encode is still a few milliseconds slower than full (45 vs 41 ms) although it writes half the bits: for a payload in group 1 the whole partition (about 20 ms for 4M pixels) outlasts Argon2id (about 17 ms). At 4K grouped is faster in every column. Decode does not know the layout and tries group 0, group 1, then full. A wrong try now costs only the shuffle of a few pixels and one decrypted length, plus, for the second try, the rest of the partition, so a full-layout image remains decode's worst case but no longer pays for two group shuffles (185 ms vs 145 ms encode at 4K in parallel; it was about twice its encode time before). The cursor reads and writes the image's pixel bytes directly, and parallel workers own disjoint, pixel-aligned ranges of the order, so they need no lock.
 
 Run the benchmarks yourself:
 

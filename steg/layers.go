@@ -107,23 +107,46 @@ func encodeGrouped(m draw.Image, layers []Layer, bitsPerChannel, channels int,
 	if err != nil {
 		return err
 	}
+
+	// The public partition depends only on the salt, so it runs while
+	// Argon2id derives the keys. Group 0 needs half of its steps, group 1 all
+	// of them; a single payload in group 0 skips the second half.
+	part := cursors.NewPartition(order, k, salt[:])
+	needGroup1 := len(layers) == 2 || first == 1
 	var groups [2][]uint32
-	groups[0], groups[1] = cursors.PixelGroups(order, k, salt[:])
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		groups[0] = part.Group0()
+		if needGroup1 {
+			groups[1] = part.Group1()
+		}
+	}()
+	keys := make([]mainKeys, len(layers))
+	for i, l := range layers {
+		keys[i] = deriveMainKeys(l.Pass, salt[:])
+	}
+	<-done
+	// The sender tag depends on the salt, which exists only now.
+	if err := auth.fillTag(padded[mainLayer], len(layers[mainLayer].Payload), keys[mainLayer].salt[:]); err != nil {
+		return err
+	}
 
 	write := writeStream
 	if parallel {
 		write = writeStreamParallel
 	}
-	for i, l := range layers {
-		keys := deriveMainKeys(l.Pass, salt[:])
-		if i == mainLayer {
-			// The sender tag depends on the salt, which exists only now.
-			if err := auth.fillTag(padded[i], len(l.Payload), keys.salt[:]); err != nil {
-				return err
-			}
-		}
-		s := groupStream(groups[(first+i)%2], keys)
-		if err := write(m, keys, s, padded[i], bitsPerChannel, channels); err != nil {
+	bpp := bitsPerChannel * channels
+	for i := range layers {
+		// Shuffle each group in place, and only as far as its container
+		// reaches (cursors.Shuffler): the partition is complete, so nothing
+		// else reads the group, and the pixels past the container are never
+		// written.
+		g := groups[(first+i)%2]
+		need := pixelsFor(containerEnd(0, int64(len(padded[i]))), bpp, len(g))
+		cursors.NewShuffler(g, 0, keys[i].orderKey).Extend(need)
+		s := stream{order: g[:need], start: 0}
+		if err := write(m, keys[i], s, padded[i], bitsPerChannel, channels); err != nil {
 			return err
 		}
 	}

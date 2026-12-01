@@ -165,6 +165,48 @@ func prepareOrder(m draw.Image, pass []byte, bitsPerChannel, channels int,
 	return keys, order, nil
 }
 
+// prepareFullEncode is prepareEncode for an encoder that knows how long its
+// container is: it writes a fresh salt, derives the keys, and shuffles only
+// the part of the full order the container reaches (cursors.Shuffler), which
+// it returns. The pixels it does not shuffle are never written, and the
+// prefix it returns is identical to the prefix of the complete order, so the
+// image is the same as with prepareEncode; the cost follows the payload
+// instead of the carrier.
+func prepareFullEncode(m draw.Image, pass []byte, paddedLen, bitsPerChannel, channels int) (mainKeys, []uint32, error) {
+	if len(pass) == 0 {
+		return mainKeys{}, nil, fmt.Errorf("password must not be empty")
+	}
+	var salt [saltBytes]byte
+	if _, err := rand.Read(salt[:]); err != nil {
+		return mainKeys{}, nil, err
+	}
+	order, k, err := prepareSalt(m, bitsPerChannel, channels, &salt, true)
+	if err != nil {
+		return mainKeys{}, nil, err
+	}
+	keys := deriveMainKeys(pass, salt[:])
+	need := pixelsFor(containerEnd(saltBytes*8, int64(paddedLen)), bitsPerChannel*channels, len(order))
+	cursors.NewShuffler(order, k, keys.orderKey).Extend(need)
+	return keys, order[:need], nil
+}
+
+// containerEnd returns the stream bit just past a container that starts at
+// stream bit start and holds a padded block of paddedLen bytes: the 4-byte
+// length field, the block and the 32-byte tag.
+func containerEnd(start, paddedLen int64) int64 {
+	return start + 8*(4+paddedLen+32)
+}
+
+// pixelsFor returns how many pixels of an order hold stream bits [0, bits)
+// at bitsPerPixel, at most n (the length of the order).
+func pixelsFor(bits int64, bitsPerPixel, n int) int {
+	p := (bits + int64(bitsPerPixel) - 1) / int64(bitsPerPixel)
+	if p > int64(n) {
+		return n
+	}
+	return int(p)
+}
+
 // prepareSalt computes the public prefix of the order and writes salt to it
 // (or reads salt from it) through a raw, unencrypted cursor. It returns the
 // order with its first k = saltPixels entries final and the rest not yet
@@ -215,7 +257,10 @@ func fullStream(order []uint32) stream {
 }
 
 // groupStream is one layer of the grouped layout: group from PixelGroups,
-// ordered by the layer's own orderKey.
+// ordered by the layer's own orderKey, as a complete copy. The encoder and
+// decoder shuffle groups in place and only as far as the container reaches
+// (encodeGrouped, tryStream); tests use groupStream as the reference they
+// must agree with.
 func groupStream(group []uint32, keys mainKeys) stream {
 	return stream{order: cursors.ShuffleGroup(group, keys.orderKey), start: 0}
 }

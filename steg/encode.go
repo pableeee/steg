@@ -77,8 +77,8 @@ func encodeFull(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels
 	}
 
 	// Write a fresh plaintext salt to stream bits 0–127, derive the keys from it,
-	// and get the full pixel order.
-	keys, points, err := prepareEncode(m, pass, bitsPerChannel, channels)
+	// and get the part of the full pixel order the container reaches.
+	keys, points, err := prepareFullEncode(m, pass, len(padded), bitsPerChannel, channels)
 	if err != nil {
 		return err
 	}
