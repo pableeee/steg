@@ -20,8 +20,10 @@ wrote. They do not have the cover image.
 Deniability then reduces to one question: can they tell that pixels outside the
 decoy's set were modified? That is steganalysis of the hidden layer alone, at
 the hidden layer's embedding rate. Deniability is never better than the
-hidden layer's undetectability, and measured against a whole-image detector
-it is no worse either (see "Measured" below).
+hidden layer's undetectability. Against a whole-image detector it is no worse
+either, but an adversary who uses the decoy keys does better: the rest of the
+decoy's group is an untouched reference from the same cover, which a detector
+of lone payloads never has (see "Measured: group-aware attackers").
 
 Three things must not leak on top of that:
 
@@ -132,9 +134,10 @@ Make collisions impossible instead of unlikely.
   is too large for a group but fits the carrier.
 - **The partition is public.** An analyst can run steganalysis per group: in a
   single-payload image one group is untouched, in a layered one both are
-  modified. Telling them apart is detecting the hidden layer at its own rate,
-  the bound stated above, but the analyst knows where to look and can use the
-  clean group of single-payload images as a reference.
+  modified. With the decoy password the analyst also knows which pixels the
+  decoy wrote, so the rest of the decoy's group is untouched cover from the
+  same image: a reference no cross-image detector has. Measured below, this
+  makes the hidden layer easier to prove than a lone payload of its size.
 
 ## Measured: decoy only vs decoy + hidden
 
@@ -154,7 +157,7 @@ hidden layer's rate, cover vs stego, on the same images:
 | 4092 B | 0.1261 | 0.1397 ± 0.0037 | 0.1400 ± 0.0032 |
 | whole group | 0.4998 | 0.0450 ± 0.0023 | 0.0447 ± 0.0020 |
 
-The threat model's bound holds with equality. Against this detector,
+Against this detector the threat model's bound holds with equality:
 proving a hidden layer is as hard as detecting a lone payload of its size,
 within about 0.01. It is slightly harder for small payloads, where the decoy's
 changes add noise to both classes. The decoy neither covers for the hidden
@@ -165,22 +168,69 @@ payload in the 64-byte block is near guessing, 256 bytes still mostly
 carriers and more channels stretch the budget. Full table, RS rates and
 caveats: README "Deniability".
 
+## Measured: group-aware attackers
+
+The detector above does not know the layout. Two that do
+(`stegbench -layers -features group,decoy`, `cmd/stegbench/attack.go`):
+
+- **`group`, no password.** Computes the partition from the plaintext salt.
+  Features are masked residuals (`analysis.MaskedResiduals`): high-pass
+  residuals of order one and two computed on the whole plane, histogrammed
+  only at centre pixels of one group. Neighbours fall in either group at
+  random, so the difference between the two groups' histograms isolates each
+  centre's own ±1 change. Not knowing which group holds the decoy, it orders
+  them by noisiness and uses f(noisier) − f(quieter) and f(quieter).
+- **`decoy`, decoy password known** (the coercion case of the threat model).
+  `steg.LayerFootprint` gives the decoy's group and exact pixels. Features:
+  f(other group) − f(reference) and f(reference), where the reference is the
+  decoy's group minus the decoy's pixels, untouched cover in both classes.
+
+Same images, splits and ensemble as the table above (10,000 BOSSbase images,
+40-byte decoy, 5 splits):
+
+| Hidden payload | P_E `spam` | P_E `group` | P_E `decoy` | P_E lone payload |
+|---|---|---|---|---|
+| 60 B | 0.4626 ± 0.0018 | 0.4765 ± 0.0049 | 0.4060 ± 0.0048 | 0.4572 ± 0.0020 |
+| 252 B | 0.4014 ± 0.0011 | 0.4289 ± 0.0029 | 0.2735 ± 0.0037 | 0.3928 ± 0.0044 |
+| 1020 B | 0.2749 ± 0.0060 | 0.1523 ± 0.0025 | 0.1138 ± 0.0018 | 0.2680 ± 0.0051 |
+| 4092 B | 0.1399 ± 0.0033 | 0.0399 ± 0.0011 | 0.0335 ± 0.0010 | 0.1400 ± 0.0032 |
+| whole group | 0.0462 ± 0.0013 | 0.0109 ± 0.0013 | 0.0084 ± 0.0006 | 0.0447 ± 0.0020 |
+
+The bound of the threat model, "no easier than detecting the hidden layer at
+its own rate", does not hold against an adversary with the decoy password.
+The rest of the decoy's group is an in-image reference, and with it the
+hidden layer is easier to prove than a lone payload of the same size at every
+size measured: 0.41 vs 0.46 at 60 bytes, 0.27 vs 0.39 at 252 bytes, 0.11 vs
+0.27 at 1 KiB. Without the password, the partition alone already beats the
+whole-image detector from 1 KiB up; for smaller layers the `group` attacker
+often picks the wrong group as the reference and does worse than `spam`.
+
+What this means for the size budget: under coercion, only a hidden payload in
+the 64-byte block stays near guessing (right 59% of the time), and a kilobyte
+or more in a 512×512 single-channel carrier should be assumed provable. These
+attackers use 270 hand-picked residual features, not a rich model, so a
+stronger adversary does better still. Larger carriers and more channels
+lower the rate and stretch the budget, as before; by how much against this
+attacker is not measured.
+
 ## Open questions
 
-- **A group-aware detector.** The measurement below uses whole-image SPAM,
-  which does not know the partition. An attacker who does could compute
-  features from one group at a time, or contrast the two groups of one image,
-  using the untouched group of a single-payload image as a built-in
-  reference. SPAM is built on neighbouring-pixel differences and the groups
-  are interleaved at random, so a per-group SPAM is not a direct
-  restriction; a principled version (for example, residuals computed on the
-  whole plane but histogrammed per group) is the next thing to try. Until it
-  is measured, the numbers below are an upper bound on how hard a hidden
-  layer is to prove.
+- **Taking the reference away.** The `decoy` attacker wins because a
+  single-payload image leaves half its pixels untouched. One direction is for
+  every encode to also apply random ±1 changes ("chaff") to the other group,
+  at a rate like a typical hidden layer, so that a decoy-only image has no
+  clean group either. That costs detectability against cover-vs-stego
+  detectors (more changes per image) and needs its own measurement on both
+  axes. Another is a stronger reference-free design: hidden and decoy writes
+  interleaved within one keyed set rather than in public halves, which brings
+  back the collision problem v1 measured. Neither is designed yet.
+- **Stronger group-aware features.** Richer residual sets (SRM-style), and the
+  `group` attacker's choice of reference: a better ordering statistic would
+  close its gap below 1 KiB.
 - **Embedding-rate consistency.** Whether the decoy should be padded to a
   larger bucket so that the total change count is consistent with the decoy
   alone. An adversary who estimates the embedding rate of the decoy's group
-  only sees the decoy; the other group's rate is the group-aware question above,
-  so this may be moot. Measure before adding it.
+  only sees the decoy; the other group is what the group-aware attackers
+  above examine, so this is moot unless the reference is taken away first.
 - **More layers.** More than two groups would cut each group's capacity
   further and widen the group-aware signal; not planned.
