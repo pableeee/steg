@@ -691,6 +691,12 @@ func checkEncodeSizes(src image.Image, payload, decoy []byte, withDecoy, authent
 		if c := steg.CapacityBytes(src, bitsPerChannel, channels); len(decoy) > c {
 			return fmt.Errorf("decoy too large (%d bytes, capacity %d bytes per layer)", len(decoy), c)
 		}
+		// The decoy must be at least as large as the payload (in padding
+		// buckets): a decoy padded beyond its own bucket would give the
+		// hidden payload away to whoever reads the decoy.
+		if err := steg.CheckLayers(src, len(decoy), len(payload), bitsPerChannel, channels, authenticated); err != nil {
+			return errors.New(strings.TrimPrefix(err.Error(), "steg: "))
+		}
 	}
 	return nil
 }

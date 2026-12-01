@@ -358,7 +358,8 @@ func TestDecoyRoundTrip(t *testing.T) {
 			writeCarrier(t, carrier, noisyNRGBA(128, 128, 40))
 			msg, payload := writePayload(t, dir, 2000, 41)
 			decoyPath := filepath.Join(dir, "decoy.txt")
-			decoy := []byte("nothing to see here")
+			// The decoy must be at least as large as the payload (padding bucket).
+			decoy := bytes.Repeat([]byte("nothing to see here. "), 100)
 			if err := os.WriteFile(decoyPath, decoy, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -395,7 +396,12 @@ func TestDecoyFlagErrors(t *testing.T) {
 	dir := t.TempDir()
 	carrier := filepath.Join(dir, "carrier.png")
 	writeCarrier(t, carrier, noisyNRGBA(64, 64, 42))
-	msg, _ := writePayload(t, dir, 100, 43)
+	// 50 bytes: the same padding bucket as the 5-byte decoy.
+	msg, _ := writePayload(t, dir, 50, 43)
+	bigMsg := filepath.Join(dir, "big-payload.bin")
+	if err := os.WriteFile(bigMsg, make([]byte, 100), 0600); err != nil {
+		t.Fatal(err)
+	}
 	decoyPath := filepath.Join(dir, "decoy.txt")
 	if err := os.WriteFile(decoyPath, []byte("decoy"), 0600); err != nil {
 		t.Fatal(err)
@@ -425,6 +431,13 @@ func TestDecoyFlagErrors(t *testing.T) {
 			encoderFlags.key = ""
 			encoderFlags.decoyInput = bigDecoy
 		}, "decoy too large"},
+		// A 5-byte decoy (64-byte block) for a 100-byte payload (128): the
+		// decoy would have to be padded beyond its bucket. Also before any
+		// prompt.
+		{"decoy_smaller_than_payload_before_prompt", func() {
+			encoderFlags.key = ""
+			encoderFlags.inputMessage = bigMsg
+		}, "use a larger decoy, at least 61 bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("STEG_PASSWORD", "")

@@ -32,7 +32,7 @@ var anyDecoders = []struct {
 func TestEncodeLayersRoundTrip(t *testing.T) {
 	for _, c := range []struct{ bpc, ch int }{{1, 3}, {1, 1}, {2, 2}, {8, 3}} {
 		capacity := steg.CapacityForDims(256, 256, c.bpc, c.ch)
-		for _, sizes := range [][2]int{{24, 16}, {16, 5000}, {capacity, 0}, {capacity, capacity}} {
+		for _, sizes := range [][2]int{{24, 16}, {5000, 16}, {16, 60}, {capacity, 0}, {capacity, capacity}} {
 			if sizes[0] > capacity || sizes[1] > capacity {
 				continue
 			}
@@ -104,8 +104,12 @@ func TestEncodeLayersRejectsBadInput(t *testing.T) {
 
 // TestGroupedFormatFixture decodes both layers of a carrier written by the
 // first build with the grouped layout. The file holds the raw RGBA Pix bytes
-// of a 32×32 opaque image (3 channels × 1 bit). Regenerate only for a
-// deliberate format change:
+// of a 32×32 opaque image (3 channels × 1 bit). It predates chaff and the
+// rule that the decoy's padding bucket be at least the hidden payload's (its
+// decoy has a 64-byte block, its hidden layer a 128-byte one, which
+// EncodeLayers now rejects), so it also pins that decoders still read such
+// images. Regenerating it needs a hidden payload no larger than the decoy's
+// bucket; do it only for a deliberate format change:
 //
 //	STEG_WRITE_FIXTURES=1 go test ./steg/ -run TestGroupedFormatFixture
 func TestGroupedFormatFixture(t *testing.T) {

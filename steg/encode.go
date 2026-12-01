@@ -18,17 +18,21 @@ import (
 //
 // It uses the grouped layout, the default: after the salt pixels the carrier
 // is split in two disjoint pixel groups, and the payload goes to one of them,
-// chosen at random; the other group is left untouched. An image written this
-// way is indistinguishable from one written by EncodeLayers, whose decoy and
-// hidden payloads occupy both groups, so revealing this image's password says
+// chosen at random. The other group gets chaff: a stream of the same length
+// written the same way under random keys, which no password decodes. An
+// image written this way is meant to be indistinguishable from one written
+// by EncodeLayers, whose decoy and hidden payloads occupy both groups with
+// streams of that same length, so revealing this image's password says
 // nothing about whether a second layer exists (see
-// docs/adr-002-deniable-layers.md). The payload may be up to CapacityBytes
-// long, about half the carrier; EncodeFull uses the whole carrier.
+// docs/adr-002-deniable-layers.md). The chaff doubles the pixels changed,
+// which makes the image easier to tell from its cover. The payload may be up
+// to CapacityBytes long, about half the carrier; EncodeFull uses the whole
+// carrier and writes no chaff.
 //
 // The payload is padded with random bytes to a power-of-two bucket of at least
 // MinPaddedBlock bytes (see paddedSize), or to the whole group when the bucket
-// does not fit; only the pixels that stream prefix maps to are written, the
-// rest of m is left untouched.
+// does not fit; only the pixels that stream prefix and the chaff map to are
+// written, the rest of m is left untouched.
 //
 // m must be an *image.RGBA or *image.NRGBA: their 8-bit channels are modified
 // in place and round-trip exactly, at any alpha. Any other type is rejected

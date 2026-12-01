@@ -3,7 +3,9 @@ package steg
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
+	"image"
 	"image/draw"
 
 	"github.com/pableeee/steg/cursors"
@@ -22,10 +24,19 @@ type Layer struct {
 // layer's payload.
 //
 // Each layer owns one of the two disjoint pixel groups of the grouped layout,
-// so the layers never share a pixel and any two payloads of up to
-// CapacityBytes each fit, whatever their sizes. The decoy goes to a group
-// chosen at random and the hidden layer to the other one, exactly as Encode
-// places its single payload, so the decoy's group carries no information.
+// so the layers never share a pixel. The decoy goes to a group chosen at
+// random and the hidden layer to the other one, exactly as Encode places its
+// single payload, so the decoy's group carries no information.
+//
+// The decoy must be at least as large as the hidden payload, in padding
+// buckets: its padded block (paddedSize) must be at least the hidden
+// payload's (CheckLayers). The hidden payload's block is then padded with
+// random bytes to the decoy's length, so both groups carry streams of the
+// same size, which is also what Encode writes to the second group of a
+// single-payload image (chaff). The decoy is never padded beyond its own
+// bucket: whoever holds the decoy password sees its real length and its
+// block, and a block larger than the length's bucket would prove that a
+// hidden layer exists (docs/adr-002-deniable-layers.md).
 //
 // Passwords must be non-empty and distinct. m and the settings follow the same
 // rules as Encode; nothing is written unless every check passes.
@@ -40,12 +51,63 @@ func EncodeLayersParallel(m draw.Image, decoy, hidden Layer, bitsPerChannel, cha
 	return encodeGrouped(m, []Layer{decoy, hidden}, bitsPerChannel, channels, true, nil)
 }
 
+// CheckLayers reports whether EncodeLayers (with authenticated, EncodeLayersAuth)
+// accepts a decoyLen-byte decoy and a hiddenLen-byte hidden payload in m with
+// these settings: each fits a group, and the decoy's padded block is at least
+// as large as the hidden payload's (see EncodeLayers). The error names the
+// smallest decoy that would do. The encoder runs the same check.
+func CheckLayers(m image.Image, decoyLen, hiddenLen, bitsPerChannel, channels int, authenticated bool) error {
+	reserve := 0
+	if authenticated {
+		reserve = AuthTagSize
+	}
+	capacity := CapacityBytes(m, bitsPerChannel, channels)
+	if capacity <= 0 {
+		return fmt.Errorf("steg: image too small to hold any payload")
+	}
+	if decoyLen > capacity {
+		return fmt.Errorf("steg: decoy layer too large (%d bytes, capacity %d bytes per layer)", decoyLen, capacity)
+	}
+	if hiddenLen+reserve > capacity {
+		return fmt.Errorf("steg: hidden layer too large (%d bytes, capacity %d bytes per layer)",
+			hiddenLen, max(capacity-reserve, 0))
+	}
+	return checkLayerBuckets(paddedSize(decoyLen, capacity), paddedSize(hiddenLen+reserve, capacity))
+}
+
+// checkLayerBuckets rejects a decoy whose padded block is smaller than the
+// hidden payload's: padding the decoy up would show its holder a block too
+// large for its real length.
+func checkLayerBuckets(decoyBlock, hiddenBlock int) error {
+	if decoyBlock >= hiddenBlock {
+		return nil
+	}
+	// The smallest payload whose bucket reaches hiddenBlock is one byte past
+	// the bucket below it. hiddenBlock > MinPaddedBlock here.
+	below := MinPaddedBlock
+	for below*2 < hiddenBlock {
+		below *= 2
+	}
+	return fmt.Errorf("steg: the decoy must be at least as large as the hidden payload "+
+		"(padding blocks of %d and %d bytes): use a larger decoy, at least %d bytes",
+		decoyBlock, hiddenBlock, below-3)
+}
+
 // encodeGrouped writes one or two layers in the grouped layout: one shared
 // random salt in the public salt pixels, the public partition of the rest of
 // the carrier into two groups (cursors.PixelGroups), and each layer in its
 // own group under its own keys and secret order. Layer i goes to group
 // (first + i) mod 2 with first a fair coin, so a single payload, a decoy and
 // a hidden payload are each equally likely to be in either group.
+//
+// Both groups are always written, with streams of the same length. With two
+// layers the hidden block is padded to the decoy's (checkLayerBuckets keeps
+// the decoy the larger). With one, the other group gets chaff: a stream of
+// that same length written by the same writer under fresh random keys and a
+// random order, so it is the encryption of random data under a key no
+// password derives, and it never decodes. Whoever reads one layer therefore
+// sees the other group carry exactly what a hidden layer of the same size
+// would, whether there is one or not.
 //
 // auth, when not nil, adds a sender tag to the main payload: the last layer,
 // which is the single payload or the hidden one, never the decoy
@@ -92,6 +154,19 @@ func encodeGrouped(m draw.Image, layers []Layer, bitsPerChannel, channels int,
 		}
 		padded[i] = p
 	}
+	if len(layers) == 2 {
+		if err := checkLayerBuckets(len(padded[0]), len(padded[1])); err != nil {
+			return err
+		}
+		// Pad the hidden block to the decoy's length. The real-length prefix
+		// bounds the payload, so decoders ignore the extra bytes, and a sender
+		// tag stays right after the payload.
+		extra := make([]byte, len(padded[0])-len(padded[1]))
+		if _, err := rand.Read(extra); err != nil {
+			return err
+		}
+		padded[1] = append(padded[1], extra...)
+	}
 
 	var coin [1]byte
 	if _, err := rand.Read(coin[:]); err != nil {
@@ -109,20 +184,16 @@ func encodeGrouped(m draw.Image, layers []Layer, bitsPerChannel, channels int,
 	}
 
 	// The public partition depends only on the salt, so it runs while
-	// Argon2id derives the keys. Group 0 needs half of its steps, group 1 all
-	// of them; a single payload in group 0 skips the second half.
+	// Argon2id derives the keys. Both groups are always written.
 	part := cursors.NewPartition(order, k, salt[:])
-	needGroup1 := len(layers) == 2 || first == 1
 	var groups [2][]uint32
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		groups[0] = part.Group0()
-		if needGroup1 {
-			groups[1] = part.Group1()
-		}
+		groups[1] = part.Group1()
 	}()
-	keys := make([]mainKeys, len(layers))
+	keys := make([]mainKeys, len(layers), 2)
 	for i, l := range layers {
 		keys[i] = deriveMainKeys(l.Pass, salt[:])
 	}
@@ -131,13 +202,21 @@ func encodeGrouped(m draw.Image, layers []Layer, bitsPerChannel, channels int,
 	if err := auth.fillTag(padded[mainLayer], len(layers[mainLayer].Payload), keys[mainLayer].salt[:]); err != nil {
 		return err
 	}
+	if len(layers) == 1 {
+		ck, block, err := chaff(len(padded[0]))
+		if err != nil {
+			return err
+		}
+		keys = append(keys, ck)
+		padded = append(padded, block)
+	}
 
 	write := writeStream
 	if parallel {
 		write = writeStreamParallel
 	}
 	bpp := bitsPerChannel * channels
-	for i := range layers {
+	for i := range keys {
 		// Shuffle each group in place, and only as far as its container
 		// reaches (cursors.Shuffler): the partition is complete, so nothing
 		// else reads the group, and the pixels past the container are never
@@ -151,6 +230,31 @@ func encodeGrouped(m draw.Image, layers []Layer, bitsPerChannel, channels int,
 		}
 	}
 	return nil
+}
+
+// chaff returns what encodeGrouped writes to the group a single payload
+// leaves free: keys drawn from crypto/rand instead of Argon2id, so no
+// password reproduces them (a decoder's HMAC check fails on it like on any
+// unused group), and a random block of blockLen bytes. Written through the
+// same writer as a layer, it gives the group a container of the same length
+// as the payload's, whose order, length field, block and tag are all
+// pseudorandom, as a real layer's are to anyone without its password.
+func chaff(blockLen int) (mainKeys, []byte, error) {
+	var raw [16 + 32 + 4 + 32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return mainKeys{}, nil, err
+	}
+	k := mainKeys{
+		encKey: raw[0:16],
+		macKey: raw[16:48],
+		nonce:  binary.BigEndian.Uint32(raw[48:52]),
+	}
+	copy(k.orderKey[:], raw[52:84])
+	block := make([]byte, blockLen)
+	if _, err := rand.Read(block); err != nil {
+		return mainKeys{}, nil, err
+	}
+	return k, block, nil
 }
 
 // layerName names layer i of two in errors.

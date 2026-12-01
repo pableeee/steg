@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
@@ -152,7 +153,7 @@ func TestAuthCLILayouts(t *testing.T) {
 		}
 
 		decoyPath := filepath.Join(f.dir, "decoy.txt")
-		if err := os.WriteFile(decoyPath, []byte("nothing here"), 0600); err != nil {
+		if err := os.WriteFile(decoyPath, bytes.Repeat([]byte("nothing here. "), 30), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.encodeAuth(t, par, func() {

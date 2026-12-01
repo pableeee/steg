@@ -4,15 +4,18 @@ import (
 	"math/rand/v2"
 	"testing"
 
+	"github.com/pableeee/steg/steg"
 	"github.com/pableeee/steg/steg/analysis"
 )
 
-// The decoy-password attacker's difference features stay near zero for a
-// decoy-only image and move clearly once a full hidden layer fills the other
-// group: on a smooth plane, the hidden layer's ±1 changes shrink the zero bins
-// of the other group's residuals relative to the clean reference.
+// The decoy attacker's difference features stay near zero when the group next to
+// the decoy is clean and move clearly once a hidden layer fills part of it:
+// on a smooth plane, the hidden layer's ±1 changes shrink the zero bins of the
+// other group's residuals relative to the clean reference. The encoder now
+// always writes the second group (chaff), so the clean case is built by
+// restoring that group to the cover: what the encoder wrote before chaff.
 func TestDecoyFeaturesSeeHiddenLayer(t *testing.T) {
-	const w, h = 128, 128
+	const w, h, size = 128, 128, 500
 	rng := rand.New(rand.NewPCG(1, 2))
 	cover := make([]uint8, w*h)
 	for y := range h {
@@ -21,10 +24,27 @@ func TestDecoyFeaturesSeeHiddenLayer(t *testing.T) {
 		}
 	}
 	single := make([]uint8, w*h)
-	if _, err := embedDecoy(single, cover, w, h, 20, rng); err != nil {
+	if _, err := embedDecoy(single, cover, w, h, size, rng); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := planLayers(w, h, hiddenMax, 20)
+	m := planeImage(single, w, h)
+	g0, g1, err := steg.PublicGroups(m, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoyGroup, _, err := steg.LayerFootprint(m, toolPassword, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := g1
+	if decoyGroup == 1 {
+		other = g0
+	}
+	for _, p := range other {
+		single[p] = cover[p]
+	}
+
+	plan, err := planLayers(w, h, size, decoyMatch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,9 +63,12 @@ func TestDecoyFeaturesSeeHiddenLayer(t *testing.T) {
 		// The first half is f(other) − f(reference).
 		return analysis.ResidualZeroShare(f[:analysis.ResidualDim])
 	}
-	for _, kind := range []string{featDecoy, featGroup} {
+	// Only the decoy attacker: the group attacker, without a password, uses the
+	// noisier group as the suspect, and with a decoy as large as the hidden
+	// layer (which the encoder now requires) both groups are equally noisy.
+	for _, kind := range []string{featDecoy} {
 		s, l := zeroDiff(single, kind), zeroDiff(layered, kind)
-		t.Logf("%s: zero-bin difference %.4f decoy only, %.4f with hidden layer", kind, s, l)
+		t.Logf("%s: zero-bin difference %.4f clean other group, %.4f with hidden layer", kind, s, l)
 		if !(l < s-0.05) {
 			t.Errorf("%s: hidden layer did not lower the zero bins (%.4f vs %.4f)", kind, l, s)
 		}

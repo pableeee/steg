@@ -18,8 +18,8 @@ func TestLayerFootprint(t *testing.T) {
 	m := image.NewRGBA(cover.Rect)
 	copy(m.Pix, cover.Pix)
 	require.NoError(t, steg.EncodeLayers(m,
-		steg.Layer{Pass: []byte("decoy"), Payload: []byte("decoy text")},
-		steg.Layer{Pass: []byte("hidden"), Payload: bytes.Repeat([]byte("h"), 300)}, 1, 3))
+		steg.Layer{Pass: []byte("decoy"), Payload: bytes.Repeat([]byte("d"), 300)},
+		steg.Layer{Pass: []byte("hidden"), Payload: []byte("hidden text")}, 1, 3))
 
 	g0, g1, err := steg.PublicGroups(m, 1, 3)
 	require.NoError(t, err)
@@ -39,7 +39,8 @@ func TestLayerFootprint(t *testing.T) {
 	gh, ph, err := steg.LayerFootprint(m, []byte("hidden"), 1, 3)
 	require.NoError(t, err)
 	assert.NotEqual(t, gd, gh)
-	assert.Greater(t, len(ph), len(pd))
+	// The hidden block is padded to the decoy's: same footprint size.
+	assert.Equal(t, len(pd), len(ph))
 
 	touched := make([]bool, 64*64)
 	for _, fp := range []struct {

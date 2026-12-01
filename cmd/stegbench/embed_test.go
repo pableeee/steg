@@ -332,8 +332,10 @@ func TestPlanAndEmbedGrouped(t *testing.T) {
 // The -layers embedders produce what they claim: the decoy-only plane decodes
 // with the decoy password and nothing else, the layered plane decodes both
 // payloads at their sizes, every change is ±1, and the changes agree with the
-// two streams' planned sizes. planeImage rebuilds the image from the R plane,
-// which is all that carries the payload at 1 channel.
+// planned stream sizes: both groups carry a stream of the hidden layer's size
+// (the decoy matches it), and a decoy-only plane carries its decoy's stream
+// twice (the decoy and the chaff). planeImage rebuilds the image from the R
+// plane, which is all that carries the payload at 1 channel.
 func TestEmbedLayersMatchesPlan(t *testing.T) {
 	const w, h, decoyLen = 256, 256, 40
 	cover := make([]uint8, w*h)
@@ -341,11 +343,23 @@ func TestEmbedLayersMatchesPlan(t *testing.T) {
 	for i := range cover {
 		cover[i] = uint8(crng.IntN(256))
 	}
+	// Salt (128 bits) plus two streams of the given block; about half of the
+	// written bits change a pixel.
+	checkChanges := func(what string, changed, block int) {
+		t.Helper()
+		bits := 128 + 2*float64(steg.LayerOverhead-4+block)*8
+		sd := math.Sqrt(bits) / 2
+		if math.Abs(float64(changed)-bits/2) > 5*sd {
+			t.Fatalf("%s: %d changes, want about %.0f", what, changed, bits/2)
+		}
+	}
 
 	neg := make([]uint8, len(cover))
-	if _, err := embedDecoy(neg, cover, w, h, decoyLen, rand.New(rand.NewPCG(1, 2))); err != nil {
+	changed, err := embedDecoy(neg, cover, w, h, decoyLen, rand.New(rand.NewPCG(1, 2)))
+	if err != nil {
 		t.Fatal(err)
 	}
+	checkChanges("decoy only", changed, steg.MinPaddedBlock)
 	if got, err := steg.Decode(planeImage(neg, w, h), toolPassword, 1, 1); err != nil || len(got) != decoyLen {
 		t.Fatalf("decoy-only plane: decoy %d bytes, err %v", len(got), err)
 	}
@@ -354,7 +368,7 @@ func TestEmbedLayersMatchesPlan(t *testing.T) {
 	}
 
 	for _, hidden := range []int{60, 1020, hiddenMax} {
-		plan, err := planLayers(w, h, hidden, decoyLen)
+		plan, err := planLayers(w, h, hidden, decoyMatch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -369,18 +383,12 @@ func TestEmbedLayersMatchesPlan(t *testing.T) {
 			}
 		}
 		m := planeImage(dst, w, h)
-		if got, err := steg.Decode(m, toolPassword, 1, 1); err != nil || len(got) != decoyLen {
+		if got, err := steg.Decode(m, toolPassword, 1, 1); err != nil || len(got) != plan.decoyLen {
 			t.Fatalf("hidden %d: decoy %d bytes, err %v", hidden, len(got), err)
 		}
 		if got, err := steg.Decode(m, hiddenPassword, 1, 1); err != nil || len(got) != plan.hiddenLen {
 			t.Fatalf("hidden %d: hidden %d bytes, err %v", hidden, len(got), err)
 		}
-		// Salt (128 bits), the decoy's 64-byte block stream and the hidden
-		// stream; about half of the written bits change a pixel.
-		bits := 128 + float64(steg.LayerOverhead-4+steg.MinPaddedBlock)*8 + plan.effRate*w*h
-		sd := math.Sqrt(bits) / 2
-		if math.Abs(float64(changed)-bits/2) > 5*sd {
-			t.Fatalf("hidden %d: %d changes, want about %.0f", hidden, changed, bits/2)
-		}
+		checkChanges("layers", changed, plan.block)
 	}
 }

@@ -134,7 +134,7 @@ func TestAuthLayers(t *testing.T) {
 	type layersAuthFn func(draw.Image, steg.Layer, steg.Layer, int, int, steg.SenderAuth) error
 	for _, enc := range []layersAuthFn{steg.EncodeLayersAuth, steg.EncodeLayersAuthParallel} {
 		m := noisyImage(96, 96, 14)
-		decoy := steg.Layer{Pass: []byte("decoy"), Payload: []byte("shopping list")}
+		decoy := steg.Layer{Pass: []byte("decoy"), Payload: bytes.Repeat([]byte("d"), 400)}
 		hidden := steg.Layer{Pass: []byte("hidden"), Payload: bytes.Repeat([]byte("h"), 300)}
 		require.NoError(t, enc(m, decoy, hidden, 1, 3, auth))
 

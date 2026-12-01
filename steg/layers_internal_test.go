@@ -42,8 +42,8 @@ func TestGroupedFootprint(t *testing.T) {
 				const w, h = 600, 500
 				orig := noisyRGBA(w, h, 11)
 				m := cloneRGBA(orig)
-				decoy := Layer{Pass: []byte("decoy"), Payload: patternPayload(100)}
-				hidden := Layer{Pass: []byte("hidden"), Payload: patternPayload(3000)}
+				decoy := Layer{Pass: []byte("decoy"), Payload: patternPayload(3000)}
+				hidden := Layer{Pass: []byte("hidden"), Payload: patternPayload(100)}
 				enc := EncodeLayers
 				if parallel {
 					enc = EncodeLayersParallel
@@ -63,7 +63,8 @@ func TestGroupedFootprint(t *testing.T) {
 					g, order := groupOf(t, m, l.Pass, cfg.bpc, cfg.ch)
 					require.NotEqual(t, -1, g, "layer not found in either group")
 					groups[g] = true
-					bucket := paddedSize(len(l.Payload), CapacityBytes(m, cfg.bpc, cfg.ch))
+					// The hidden block is padded to the decoy's.
+					bucket := paddedSize(len(decoy.Payload), CapacityBytes(m, cfg.bpc, cfg.ch))
 					touched := ((4+bucket+sha256.Size)*8 + bpp - 1) / bpp
 					for _, idx := range order[:touched] {
 						allowed[idx] = true
