@@ -16,6 +16,7 @@
 - [Installation](#installation)
 - [Usage](#usage)
   - [Supplying the password](#supplying-the-password)
+  - [Sender authentication](#sender-authentication)
 - [Capacity](#capacity)
 - [Performance](#performance)
 - [Security design](#security-design)
@@ -33,6 +34,7 @@
 ## Features
 
 - **Authenticated encryption** — AES-128-CTR encryption with HMAC-SHA256; a wrong password returns an error, never garbled data.
+- **Deniable sender authentication (optional)** — with your `ssh-ed25519` key, the recipient can check that you wrote the payload (`--from-github you`), but cannot prove it to anyone else, because they could have made the same tag. Third parties cannot forge it. The 16-byte tag hides in the padding: no format change, and without the keys nobody, not even the password holder, can tell it is there (see [Sender authentication](#sender-authentication)).
 - **Strong key derivation** — Argon2id (time=2, mem=64 MiB, threads=4) derives independent encryption and MAC keys, the cipher nonce and the pixel-order key from the password and per-image random salt in a single call.
 - **Random salt per encode** — `crypto/rand` generates a fresh 16-byte salt on every encode, stored in plaintext at publicly known pixel positions; Argon2id derives all keys and the cipher nonce from the password and this salt, so each encode produces a unique keystream even with the same password and carrier.
 - **Keyed pixel traversal** — after the salt pixels, pixels are visited in a Fisher-Yates order driven by ChaCha8 under a key from Argon2id, so recomputing the order for a guessed password costs a full KDF call. With bounded padding only a prefix of this order is written, so the touched pixels are a keyed pseudorandom subset spread over the whole image (see [Security design](#security-design)).
@@ -160,6 +162,35 @@ steg decode -i output.png -o recovered.txt -p "my passphrase"
 The output file is created only after the payload has been decoded and authenticated, so a wrong password leaves nothing behind and an existing file at that path is left untouched. The recovered file is written to a temporary file with mode `0600` (owner read/write only, subject to your umask) and renamed into place, so it is never left half-written and never world-readable; an existing file it replaces also ends up `0600`. If the output path is a symlink, device or FIFO (for example `-o /dev/stdout`), the data is written through it in place instead.
 
 A missing required flag prints the command's usage; any other error (wrong password, unreadable file) prints only the error.
+
+### Sender authentication
+
+Optional. With `ssh-ed25519` keys, `encode` adds a tag that tells the recipient who wrote the payload:
+
+```bash
+# Alice, to Bob (Bob's single ed25519 key, from GitHub or from a file):
+steg encode -i carrier.png -f secret.txt -o output.png --auth-key ~/.ssh/id_ed25519 --to-github bob
+steg encode -i carrier.png -f secret.txt -o output.png --auth-key ~/.ssh/id_ed25519 --to bob.pub
+
+# Bob checks it came from Alice:
+steg decode -i output.png -o secret.txt --auth-key ~/.ssh/id_ed25519 --from-github alice
+# stderr: authenticated: from github.com/alice (ssh-ed25519 SHA256:…)
+```
+
+| Flag | Command | Description |
+|---|---|---|
+| `--auth-key FILE` | encode, decode | Your `ssh-ed25519` private key (OpenSSH format). An encrypted key's passphrase comes from `STEG_SSH_PASSPHRASE` or a prompt; `ssh-agent` cannot be used, because it only signs |
+| `--to FILE` / `--to-github USER` | encode | The recipient's public key. Must resolve to exactly one `ssh-ed25519` key; for a GitHub user with several, save the one to use and pass it with `--to` |
+| `--from FILE` / `--from-github USER` | decode | The possible senders' public keys (`authorized_keys` format, or `https://github.com/USER.keys`); any one matching verifies. Keys of other types are skipped |
+| `--allow-unverified` | decode | Write the payload even when the tag does not verify, with a warning |
+
+What it proves, and to whom:
+
+- **The recipient** learns that the payload was written by the holder of the sender key, for them, in this image.
+- **Nobody else**: the tag is computed from a Diffie-Hellman secret both sides share, so the recipient could have produced it too. Handing the image and the keys to a third party proves nothing about the author, which is the point. A signature would be transferable proof, and anyone who decoded a signed payload could re-embed it elsewhere as yours.
+- **Third parties cannot forge** a tag without one of the two private keys.
+
+A requested check that fails (no tag, another sender, or a payload for another recipient; these are indistinguishable on purpose) is an error and nothing is written, unless `--allow-unverified`. Without `--auth-key`, `decode` does not look for a tag at all and cannot tell whether one is there. A tag costs 16 bytes of capacity: payloads of up to 44 bytes stay in the smallest padding bucket (60 without it). Design and threat model: [docs/adr-003-deniable-sender-auth.md](docs/adr-003-deniable-sender-auth.md).
 
 ### Capacity
 
@@ -339,11 +370,13 @@ go test ./steg/ -bench=BenchmarkDecodeBySize -benchtime=3s -benchmem
 | Order key | KDF output bytes 52–83 | 32-byte ChaCha8 key that finishes the Fisher-Yates pixel order after the salt pixels |
 | Stream cipher | AES-128-CTR | Custom bit-addressable CTR; seekable keystream |
 | Authentication | HMAC-SHA256 | Keyed with independent MAC key; constant-time comparison |
+| Sender tag (optional) | X25519 + HKDF-SHA256 + HMAC-SHA256, truncated to 16 bytes | `ssh-ed25519` keys converted to X25519; HKDF salt = image salt, info = domain ‖ sender key ‖ recipient key; stored at the start of the padding |
 
 ### Threat model
 
 - **Confidentiality** — AES-128-CTR with a strong KDF-derived key. An attacker without the password sees only pseudorandom bits across a pseudorandomly-ordered set of pixels.
 - **Integrity / authentication** — HMAC-SHA256 over the plaintext padded block (real-length prefix, payload and padding), encrypted alongside it. A wrong password or any bit-flip in the encrypted region produces a MAC failure; no plaintext is returned.
+- **Sender authentication (optional)** — the tag proves authorship to the recipient only (deniable authentication, as in NaCl `crypto_box`), never to a third party. Whoever steals the recipient's private key can forge tags the recipient accepts (key-compromise impersonation), and a later leak of either key lets the holder forge tags between that pair (no forward secrecy). The password, not the SSH keys, protects confidentiality.
 - **Resistance to brute force** — Argon2id with 64 MiB memory requirement makes offline dictionary attacks expensive, even on GPU hardware.
 - **Keystream uniqueness** — A fresh `crypto/rand` 16-byte salt is generated on every encode and stored in plaintext in the image header. Argon2id derives the cipher nonce from the password and this salt, so each encode produces a unique payload keystream even when the same password and carrier are reused.
 - **Pixel order** — The salt has to be found before any key exists, so the salt pixel positions are public by design: anyone can compute them from the image size and settings. Everything after them is placed by a Fisher-Yates shuffle keyed with Argon2id output, so recomputing the order for a guessed password costs a full KDF call (previously the order came from SHA-256 of the password, which made guesses cheap). With bounded padding the encoder writes only the stream prefix up to the end of the tag, so the pixels it touches are a pseudorandom subset spread over the whole image, and which subset depends on Argon2id output. Without the password an attacker cannot single out the pixels that carry data, only estimate how many there are. When the payload fills the carrier every pixel carries data and the order hides nothing about *where* it is.
@@ -367,7 +400,9 @@ Bit offset           Size        Cipher                  Field
 128                  32 bits     AES-128-CTR (payload)   Container length (uint32, LE)
 160                  32 bits     AES-128-CTR (payload)   Real payload length (uint32, LE)
 192                  N×8 bits    AES-128-CTR (payload)   Real payload bytes
-192 + N×8            P×8 bits    AES-128-CTR (payload)   Random padding (to the bucket size)
+192 + N×8            P×8 bits    AES-128-CTR (payload)   Random padding (to the bucket size); with
+                                                         sender authentication its first 16 bytes
+                                                         are the sender tag
 192 + (N+P)×8        256 bits    AES-128-CTR (payload)   HMAC-SHA256 tag
                                                          (stream ends here; later pixels untouched)
 ```
@@ -426,7 +461,8 @@ Both the sequential and the parallel paths get the order from `prepareEncode` / 
 | Package | Responsibility |
 |---|---|
 | `cmd/steg` | Cobra CLI; PNG/BMP/TIFF file I/O; transparency check; verify-after-write; `encode`, `decode`, `capacity`, `test-visual`, and `detect` subcommands |
-| `steg` | Encode/decode orchestration; carrier and settings validation; salt handling and Argon2id key derivation (`prepareEncode` / `prepareDecode`); capacity; parallel worker pool |
+| `steg` | Encode/decode orchestration (plus `EncodeAuth` / `DecodeAuth` for the optional sender tag, `auth.go`); carrier and settings validation; salt handling and Argon2id key derivation (`prepareEncode` / `prepareDecode`); capacity; parallel worker pool |
+| `sshkey` | `ssh-ed25519` keys for sender authentication: private key parsing (encrypted keys via a passphrase callback), `authorized_keys` and `https://github.com/USER.keys` parsing, Ed25519 → X25519 conversion, fingerprints |
 | `steg/container` | Payload framing (length prefix + HMAC tag); constant-time tag verification |
 | `cursors` | `order.go` (pixel order: public ChaCha8 prefix for the salt, keyed suffix — format-defining), `RNGCursor` (bit↔pixel mapping over a given order; reads and writes the `Pix` bytes of `*image.RGBA` / `*image.NRGBA` directly), `CursorAdapter` (byte↔bit bridge), `CipherMiddleware` (transparent encrypt/decrypt) |
 | `cipher` | AES-128 CTR stream cipher; bit- and byte-addressable keystream; seekable |
@@ -486,6 +522,7 @@ go test ./steg/ -bench=BenchmarkDecodeBySize -benchtime=3s -benchmem
 ├── cursors/         # Pixel order, RNGCursor, CursorAdapter, CipherMiddleware
 ├── docs/            # Technical spec, ADRs, release notes
 ├── mocks/           # Auto-generated gomock mocks
+├── sshkey/          # ssh-ed25519 keys for sender authentication (parsing, GitHub, X25519 conversion)
 ├── steg/            # Encode/decode orchestration, container framing
 │   ├── analysis/    # Chi-square, RS, SPAM features + FLD ensemble (spam.go, ensemble.go, linalg.go)
 │   └── container/
@@ -524,6 +561,9 @@ Two GitHub Actions workflows:
 | Images from earlier builds | Low | The pixel order changed and there is no format version field; an older image fails to decode exactly as with a wrong password. Decode it with the binary that created it. |
 | Statistical steganalysis | Medium | At 1 bit per channel the encoder uses LSB matching, which chi-square and RS analysis (the tests in `steg detect`) do not see: a 1024×1536 photo reads `CLEAN` even when filled to capacity. A trained detector does see it. On BOSSbase (never-compressed grayscale) the SPAM + FLD ensemble reaches P_E ≈ 0.22 at 0.05 bits per pixel and ≈ 0.16 at 0.1, the same as for replacement; a short message, at the 64-byte padding floor, is 0.0035 bits per pixel in a 512×512 single-channel carrier, where the real encoder measures P_E ≈ 0.46, but medium and large payloads are still caught (P_E ≈ 0.27 at 1 KiB, 0.15 at 4 KiB; see [`stegbench`](#trained-detector-stegbench)). Stronger detectors than SPAM exist, so these are upper bounds on how hard the output is to detect. Adaptive embedding ([Next steps](#next-steps)) is the answer. With 2–8 bits per channel the encoder uses replacement, and a large payload is flagged by the built-in tests. |
 | Payload size only bucketed | Low | The padded block is a power-of-two bucket of at least 64 bytes, so the payload size is hidden only to within a factor of two, also for small payloads (64, 128, 256, … rather than one 4 KiB block as in earlier builds). The bucket is encrypted, but the number of changed pixels grows with it, so an embedding-rate estimate reveals it roughly. A payload that fills the carrier hides its size completely. |
+| Sender tag: key-compromise impersonation | Medium | Whoever steals a recipient's SSH private key can forge sender tags that recipient accepts, as if from anyone. Inherent to static Diffie-Hellman authentication; protect the key as you would for SSH. |
+| Sender tag: no forward secrecy | Low | A later leak of either private key lets the holder forge tags between that pair, including for old images. Only authenticity is affected; confidentiality rests on the password. |
+| Sender tag: one recipient, main payload only | Info | A tag is for one recipient key. Several recipients, TOFU pinning of GitHub keys and tags on a decoy layer are not implemented. |
 | Output not reproducible | Info | The salt is fresh on every encode, and the ±1 directions of LSB matching come from `crypto/rand`, so encoding the same input twice gives different images. Both are independent of the password. |
 
 ---

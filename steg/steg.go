@@ -107,6 +107,10 @@ type mainKeys struct {
 	macKey   []byte   // HMAC-SHA256 key for the container tag
 	nonce    uint32   // CTR nonce for the payload stream cipher
 	orderKey [32]byte // ChaCha8 key for the secret part of the pixel order
+	// salt is the per-image salt the keys were derived from. Sender
+	// authentication (auth.go) mixes it into its own key, so every image's
+	// authentication key differs.
+	salt [saltBytes]byte
 }
 
 // deriveMainKeys stretches pass using Argon2id with the per-image random salt.
@@ -175,6 +179,7 @@ func prepareOrder(m draw.Image, pass []byte, bitsPerChannel, channels int,
 	}
 
 	keys := deriveMainKeys(pass, salt[:])
+	keys.salt = *salt
 	cursors.FinishPixelOrder(order, k, keys.orderKey)
 	return keys, order, nil
 }
@@ -258,18 +263,27 @@ func paddedSize(realLen, capacity int) int {
 // padding up to paddedSize bytes, so the payload size is hidden within its
 // power-of-two bucket. The returned slice is passed directly to
 // container.WritePayload.
-func buildPaddedPayload(m draw.Image, payload []byte, bitsPerChannel, channels int) ([]byte, error) {
+//
+// reserve is the number of padding bytes right after the payload that the
+// caller will overwrite (AuthTagSize for an authenticated encode, else 0): the
+// bucket is sized for len(payload)+reserve, and the payload must leave that
+// much room in the carrier. The reserved bytes are random until overwritten.
+func buildPaddedPayload(m draw.Image, payload []byte, reserve, bitsPerChannel, channels int) ([]byte, error) {
 	cap := CapacityBytes(m, bitsPerChannel, channels)
 	if cap <= 0 {
 		return nil, fmt.Errorf("steg: image too small to hold any payload")
 	}
-	if len(payload) > cap {
+	if len(payload)+reserve > cap {
+		if reserve > 0 {
+			return nil, fmt.Errorf("steg: payload too large to authenticate (%d bytes, capacity %d bytes with the %d-byte sender tag)",
+				len(payload), cap-reserve, reserve)
+		}
 		return nil, fmt.Errorf("steg: payload too large (%d bytes, capacity %d bytes)", len(payload), cap)
 	}
 	// Layout: [4B real-length][real-payload][random padding] = paddedSize bytes,
 	// at most 4 + cap. Container then writes:
 	// [4B container-length][data][32B HMAC], at most imageTotal - 16 bytes.
-	out := make([]byte, paddedSize(len(payload), cap))
+	out := make([]byte, paddedSize(len(payload)+reserve, cap))
 	binary.LittleEndian.PutUint32(out[:4], uint32(len(payload)))
 	copy(out[4:], payload)
 	if _, err := rand.Read(out[4+len(payload):]); err != nil {

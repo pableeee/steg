@@ -77,14 +77,23 @@ func newWorkerStack(m draw.Image, keys mainKeys, order []uint32,
 // can both decode images written by EncodeParallel (and vice-versa). Carrier
 // types and settings are validated as in Encode.
 func EncodeParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
+	return encodeParallel(m, pass, r, bitsPerChannel, channels, nil)
+}
+
+// encodeParallel is EncodeParallel, plus a sender tag when auth is not nil
+// (EncodeAuthParallel).
+func encodeParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int, auth *SenderAuth) error {
 	if err := validateCarrier(m, bitsPerChannel, channels); err != nil {
+		return err
+	}
+	if err := auth.check(); err != nil {
 		return err
 	}
 	realPayload, err := io.ReadAll(r)
 	if err != nil {
 		return err
 	}
-	padded, err := buildPaddedPayload(m, realPayload, bitsPerChannel, channels)
+	padded, err := buildPaddedPayload(m, realPayload, auth.reserve(), bitsPerChannel, channels)
 	if err != nil {
 		return err
 	}
@@ -93,6 +102,10 @@ func EncodeParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, chan
 	// full pixel order before workers start.
 	keys, points, err := prepareEncode(m, pass, bitsPerChannel, channels)
 	if err != nil {
+		return err
+	}
+	// The sender tag depends on the salt, which exists only now.
+	if err := auth.fillTag(padded, len(realPayload), keys.salt[:]); err != nil {
 		return err
 	}
 
@@ -204,27 +217,37 @@ dispatch:
 // Images encoded by Encode (sequential) are fully compatible. Carrier types
 // and settings are validated as in Decode.
 func DecodeParallel(m draw.Image, pass []byte, bitsPerChannel, channels int) ([]byte, error) {
-	if err := validateCarrier(m, bitsPerChannel, channels); err != nil {
+	padded, _, err := decodeParallelPadded(m, pass, bitsPerChannel, channels)
+	if err != nil {
 		return nil, err
+	}
+	return extractRealPayload(padded)
+}
+
+// decodeParallelPadded is decodePadded on the parallel path.
+func decodeParallelPadded(m draw.Image, pass []byte, bitsPerChannel, channels int) ([]byte, [saltBytes]byte, error) {
+	var none [saltBytes]byte
+	if err := validateCarrier(m, bitsPerChannel, channels); err != nil {
+		return nil, none, err
 	}
 	// Read the plaintext salt (stream bytes 0–15) and derive the keys and the
 	// full pixel order.
 	keys, points, err := prepareDecode(m, pass, bitsPerChannel, channels)
 	if err != nil {
-		return nil, err
+		return nil, none, err
 	}
 
 	// Read the 4-byte container length field at byte 16 (after the plaintext salt).
 	seqAdapter, err := newWorkerStack(m, keys, points, bitsPerChannel, channels, false)
 	if err != nil {
-		return nil, err
+		return nil, none, err
 	}
 	if _, err = seqAdapter.Seek(16, io.SeekStart); err != nil {
-		return nil, err
+		return nil, none, err
 	}
 	lenBuf := make([]byte, 4)
 	if _, err = io.ReadFull(seqAdapter, lenBuf); err != nil {
-		return nil, fmt.Errorf("failed to read payload length: %w", err)
+		return nil, none, fmt.Errorf("failed to read payload length: %w", err)
 	}
 	payloadLen := int64(binary.LittleEndian.Uint32(lenBuf))
 
@@ -233,7 +256,7 @@ func DecodeParallel(m draw.Image, pass []byte, bitsPerChannel, channels int) ([]
 	// could not hold rather than allocating up to 4 GiB on it.
 	maxPadded := int64(CapacityBytes(m, bitsPerChannel, channels)) + 4
 	if payloadLen > maxPadded {
-		return nil, fmt.Errorf(
+		return nil, none, fmt.Errorf(
 			"payload length %d exceeds maximum %d: wrong password or corrupt image",
 			payloadLen, maxPadded)
 	}
@@ -307,7 +330,7 @@ dispatch:
 
 	select {
 	case werr := <-errChan:
-		return nil, werr
+		return nil, none, werr
 	default:
 	}
 
@@ -316,8 +339,8 @@ dispatch:
 	mac.Write(decryptedBuf[:payloadLen])
 	expected := mac.Sum(nil)
 	if !hmac.Equal(expected, decryptedBuf[payloadLen:]) {
-		return nil, fmt.Errorf("checksum validation failed")
+		return nil, none, fmt.Errorf("checksum validation failed")
 	}
 
-	return extractRealPayload(decryptedBuf[:payloadLen])
+	return decryptedBuf[:payloadLen], keys.salt, nil
 }

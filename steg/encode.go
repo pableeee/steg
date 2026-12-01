@@ -30,14 +30,22 @@ import (
 // Invalid settings are rejected the same way. Encode, EncodeParallel, Decode
 // and DecodeParallel all produce and read the same format.
 func Encode(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
+	return encode(m, pass, r, bitsPerChannel, channels, nil)
+}
+
+// encode is Encode, plus a sender tag when auth is not nil (EncodeAuth).
+func encode(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int, auth *SenderAuth) error {
 	if err := validateCarrier(m, bitsPerChannel, channels); err != nil {
+		return err
+	}
+	if err := auth.check(); err != nil {
 		return err
 	}
 	realPayload, err := io.ReadAll(r)
 	if err != nil {
 		return err
 	}
-	padded, err := buildPaddedPayload(m, realPayload, bitsPerChannel, channels)
+	padded, err := buildPaddedPayload(m, realPayload, auth.reserve(), bitsPerChannel, channels)
 	if err != nil {
 		return err
 	}
@@ -46,6 +54,10 @@ func Encode(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int
 	// and get the full pixel order.
 	keys, points, err := prepareEncode(m, pass, bitsPerChannel, channels)
 	if err != nil {
+		return err
+	}
+	// The sender tag depends on the salt, which exists only now.
+	if err := auth.fillTag(padded, len(realPayload), keys.salt[:]); err != nil {
 		return err
 	}
 
