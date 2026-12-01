@@ -21,9 +21,10 @@ Deniability then reduces to one question: can they tell that pixels outside the
 decoy's set were modified? That is steganalysis of the hidden layer alone, at
 the hidden layer's embedding rate. Deniability is never better than the
 hidden layer's undetectability. Against a whole-image detector it is no worse
-either, but an adversary who uses the decoy keys does better: the rest of the
-decoy's group is an untouched reference from the same cover, which a detector
-of lone payloads never has (see "Measured: group-aware attackers").
+either. Before chaff, an adversary who used the decoy keys did better: the
+rest of the decoy's group was an untouched reference from the same cover (see
+"Measured: group-aware attackers"). Chaff removes the difference between the
+two classes altogether (see "Chaff and symmetric layer sizes").
 
 Three things must not leak on top of that:
 
@@ -213,24 +214,80 @@ stronger adversary does better still. Larger carriers and more channels
 lower the rate and stretch the budget, as before; by how much against this
 attacker is not measured.
 
+## Chaff and symmetric layer sizes
+
+The group-aware attackers above win because the two groups of an image differ:
+a decoy-only image leaves one group untouched, a two-layer image does not.
+The encoder now removes that difference. Both groups of every grouped image
+carry streams of the same length:
+
+- **One payload.** The other group gets *chaff*: a block of random bytes of
+  the payload's block length, written by the same stream writer (same LSB
+  matching, same stream start) under an order key and cipher keys taken from
+  `crypto/rand`. No password derives those keys, so chaff never decodes, and
+  since a real layer is ciphertext it is statistically the same thing.
+- **Decoy + hidden.** The hidden block is padded with random bytes to the
+  decoy's block length. The padding is inside the encrypted block, so decoding
+  is unchanged.
+- **The decoy is never padded beyond its own bucket.** Whoever holds the decoy
+  password sees its real length; a 40-byte decoy inside a 1024-byte block
+  would be proof of a hidden layer of that bucket, because a single-payload
+  encode never produces it. Hence the rule: the decoy's bucket must be at
+  least the hidden payload's (sender tag included), or the encode is rejected
+  (`CheckLayers`; the CLI checks before prompting and names the smallest decoy
+  that would do).
+
+No format change: decoders are untouched. `--full` writes no chaff.
+
+### Measured
+
+BOSSbase 1.01, 3,000 images (seed 1), 512×512, 1 channel × 1 bit, 5 splits,
+decoy of the same size as the hidden payload (`-decoy match`), the same grid
+before (commit without chaff) and after. P_E, decoy only vs decoy + hidden:
+
+| hidden | spam before | spam after | group before | group after | decoy before | decoy after |
+|---|---|---|---|---|---|---|
+| 60 B | 0.468 | 0.500 | 0.490 | 0.507 | 0.413 | 0.496 |
+| 252 B | 0.418 | 0.497 | 0.348 | 0.498 | 0.282 | 0.497 |
+| 1020 B | 0.320 | 0.496 | 0.147 | 0.502 | 0.118 | 0.503 |
+| 4092 B | 0.169 | 0.502 | 0.040 | 0.495 | 0.039 | 0.504 |
+| whole group | 0.039 | 0.496 | 0.014 | 0.497 | 0.082 | 0.505 |
+
+    stegbench -dir BOSSbase_1.01 -n 3000 -workers 16 -layers -features spam,group,decoy -hidden 60,252,1020,4092,max
+
+With chaff every attacker is at guessing for every size (std over splits up
+to 0.013): the two classes write the same amount of statistically identical
+data in both groups, so there is nothing left to compare.
+
+The cost is on the other axis, cover vs stego for a single payload
+(`-methods tool,grouped -rates 0.01,0.05,0.1,0.2,0.4`, same images; `tool` is
+the full layout, unchanged):
+
+| rate (bpp) | grouped before | grouped after | full |
+|---|---|---|---|
+| 0.01 | 0.392 | 0.337 | 0.392 |
+| 0.05 | 0.213 | 0.147 | 0.211 |
+| 0.1 | 0.150 | 0.096 | 0.148 |
+| 0.2 | 0.094 | 0.049 | 0.096 |
+| 0.4 | 0.048 | 0.020 | 0.049 |
+
+A grouped payload now changes twice the pixels and is detected like a lone
+payload of twice the rate: deniability costs a factor of 2 in embedding rate.
+`--full` avoids the cost and gives up deniability.
+
+The tables of the two sections above were measured before chaff, with a
+40-byte decoy, a combination the encoder now rejects for larger hidden
+payloads; they are kept as the record of why chaff exists.
+
 ## Open questions
 
-- **Taking the reference away.** The `decoy` attacker wins because a
-  single-payload image leaves half its pixels untouched. One direction is for
-  every encode to also apply random ±1 changes ("chaff") to the other group,
-  at a rate like a typical hidden layer, so that a decoy-only image has no
-  clean group either. That costs detectability against cover-vs-stego
-  detectors (more changes per image) and needs its own measurement on both
-  axes. Another is a stronger reference-free design: hidden and decoy writes
-  interleaved within one keyed set rather than in public halves, which brings
-  back the collision problem v1 measured. Neither is designed yet.
-- **Stronger group-aware features.** Richer residual sets (SRM-style), and the
-  `group` attacker's choice of reference: a better ordering statistic would
-  close its gap below 1 KiB.
-- **Embedding-rate consistency.** Whether the decoy should be padded to a
-  larger bucket so that the total change count is consistent with the decoy
-  alone. An adversary who estimates the embedding rate of the decoy's group
-  only sees the decoy; the other group is what the group-aware attackers
-  above examine, so this is moot unless the reference is taken away first.
+- **Decoy size as a signal.** The hidden payload is bounded by the decoy's
+  bucket, so users will pick large decoys for large secrets. A decoy much
+  larger than its content plausibly needs is circumstantial, not statistical,
+  evidence; not addressed.
+- **Stronger features.** Richer residual sets (SRM-style) against chaff vs a
+  real layer. In principle there is nothing to find (both are uniformly
+  random bits through the same writer), but only the three attackers above
+  were measured.
 - **More layers.** More than two groups would cut each group's capacity
   further and widen the group-aware signal; not planned.

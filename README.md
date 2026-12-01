@@ -138,7 +138,7 @@ steg encode -i carrier.png -f secret.txt -o output.png -p "my passphrase"
 | `--bits-per-channel` | `-b` | `1` | Number of LSBs to use per color channel (1–8) |
 | `--channels` | `-c` | `3` | Color channels to use: 1=R, 2=R+G, 3=R+G+B |
 | `--parallel` | `-P` | off | Use parallel worker pool (see [Performance](#performance)) |
-| `--decoy-input` | | none | Decoy payload, hidden in the other pixel group under its own password (see [Decoy layer](#decoy-layer)) |
+| `--decoy-input` | | none | Decoy payload, hidden in the other pixel group under its own password; it must be at least as large as the main payload, in padding buckets (see [Decoy layer](#decoy-layer)) |
 | `--decoy-password` | | prompt | Decoy passphrase; also `STEG_DECOY_PASSWORD` |
 | `--full` | | off | Use the whole carrier for one payload: about twice the capacity, no decoy possible. Cannot be combined with `--decoy-input` |
 
@@ -168,21 +168,38 @@ to reveal a password, reveal the decoy's: it decodes to the decoy, and nothing
 in the image tells that another payload exists.
 
 This works because every default encode uses the same layout. A single
-payload also sits in one of the two halves, chosen at random, with the other
-half untouched; a decoy sits in a random half too. So the layout cannot tell
-"single payload" from "decoy plus hidden payload". `--full` images are the
-exception: a payload that uses the whole carrier leaves no room for a second
-one, and such an image offers no deniability.
+payload also sits in one of the two halves, chosen at random, and the other
+half gets *chaff*: a stream of random data of the same length, written the
+same way under random keys, which no password decodes. A decoy sits in a
+random half too, and the hidden payload is padded to the decoy's length. So
+both halves of every default image carry streams of the same size, and
+neither the layout nor the amount written tells "single payload" from "decoy
+plus hidden payload". `--full` images are the exception: a payload that uses
+the whole carrier leaves no room for a second one, writes no chaff, and such
+an image offers no deniability.
+
+**The decoy must be at least as large as the real payload**, in padding
+buckets (64, 128, 256, … bytes, or the whole half): `encode` refuses a decoy
+in a smaller bucket and names the smallest decoy that would do. Whoever has
+the decoy password sees the decoy's real length; if the decoy had to be
+padded up to the hidden payload's size, its block would be too large for its
+length, which would prove the hidden payload exists. A decoy of at least the
+hidden payload's size makes the decoy-only and the two-payload images write
+the same amount.
+
+The cost of chaff: a single-payload default image changes about twice as many
+pixels as before, which makes it easier to tell from its cover (see
+[Steganalysis](#deniability-decoy-only-vs-decoy--hidden)).
 
 What deniability rests on: someone who has the decoy password can compute
-exactly which pixels the decoy uses. Whether the rest of the image was also
-modified is then a steganalysis question about the hidden payload alone, at
-its own embedding rate (see [Steganalysis](#deniability-decoy-only-vs-decoy--hidden)).
-Measured on BOSSbase, that is exactly as hard as detecting a lone payload of
-the same size: near guessing for a hidden payload of up to 60 bytes in a
-512×512 single-channel carrier, about 73% detection at 1 KiB. Keep the hidden
-payload small to keep that hard. Details and the threat model are in
-[ADR-002](docs/adr-002-deniable-layers.md).
+exactly which pixels the decoy uses, but the other half looks the same
+whether it holds a hidden payload or chaff. Measured on BOSSbase (3,000
+images, 512×512, one channel), a trained detector tells decoy-only from
+decoy-plus-hidden images no better than guessing at every hidden size, even
+with the decoy password
+(see [ADR-002](docs/adr-002-deniable-layers.md#chaff-and-symmetric-layer-sizes)).
+What remains detectable is that the image carries *something*, as for any
+payload, and at twice the rate.
 
 ### Decode
 
@@ -445,7 +462,7 @@ go test ./steg/ -run '^$' -bench=BenchmarkDecodeBySize -benchtime=3s -benchmem
 - **Resistance to brute force** — Argon2id with 64 MiB memory requirement makes offline dictionary attacks expensive, even on GPU hardware.
 - **Keystream uniqueness** — A fresh `crypto/rand` 16-byte salt is generated on every encode and stored in plaintext in the image header. Argon2id derives the cipher nonce from the password and this salt, so each encode produces a unique payload keystream even when the same password and carrier are reused.
 - **Pixel order** — The salt has to be found before any key exists, so the salt pixel positions are public by design: anyone can compute them from the image size and settings. Everything after them is placed by a Fisher-Yates shuffle keyed with Argon2id output, so recomputing the order for a guessed password costs a full KDF call (previously the order came from SHA-256 of the password, which made guesses cheap). With bounded padding the encoder writes only the stream prefix up to the end of the tag, so the pixels it touches are a pseudorandom subset spread over the whole image, and which subset depends on Argon2id output. Without the password an attacker cannot single out the pixels that carry data, only estimate how many there are. When the payload fills the carrier every pixel carries data and the order hides nothing about *where* it is.
-- **Deniability** — in the default layout a payload owns one of two disjoint pixel groups, chosen at random, whether or not a decoy occupies the other. An adversary given the decoy password can decode the decoy and compute which pixels it uses, but nothing in the format, the group choice or the layout distinguishes "decoy plus hidden payload" from "single payload": proving the hidden layer exists means detecting its modifications in the other group by steganalysis, at its own embedding rate. Measured with a whole-image trained detector, telling decoy-only from decoy-plus-hidden images is as hard as detecting a lone payload of the hidden layer's size. But the group partition is public (it is keyed only by the salt), and an adversary who has the decoy password also knows the decoy's pixels and can use the rest of the decoy's group as an untouched reference from the same image. Such an attacker proves a hidden layer more easily than a lone payload of the same size: P_E 0.41 at 60 bytes, 0.27 at 252 bytes, 0.11 at 1 KiB in a 512×512 single-channel carrier (see [Group-aware attackers](#group-aware-attackers) and [ADR-002](docs/adr-002-deniable-layers.md)). Treat the hidden layer as deniable only for short payloads.
+- **Deniability** — in the default layout every image writes two streams of equal length into two disjoint pixel groups: payload plus chaff, or decoy plus hidden payload (padded to the decoy's length). An adversary given the decoy password can decode the decoy and compute which pixels it uses, but nothing in the format, the group choice, the layout or the amount written distinguishes "decoy plus hidden payload" from "single payload". Measured on BOSSbase, a whole-image detector, one that compares the public groups and one that holds the decoy password are all at P_E ≈ 0.50 for hidden payloads from 60 bytes to a whole group (see [ADR-002](docs/adr-002-deniable-layers.md#chaff-and-symmetric-layer-sizes)). The price: the decoy must be at least as large as the hidden payload, and a single payload is detected against its cover like one of twice the rate.
 - **Payload size** — padding to a power-of-two bucket hides the size only to within a factor of two: a 31-byte and a 60-byte payload look the same, a 61-byte one does not; so do a 3,000-byte and a 4,000-byte one, but not a 5,000-byte one. With the 64-byte floor small sizes fall into buckets of 64, 128, 256, … bytes, so below 4 KiB they are distinguishable in finer steps than when an earlier build padded everything up to 4,092 bytes to one 4 KiB block. The bucket length is encrypted, so reading it needs the password, but the number of changed pixels grows with the bucket, so a steganalyst who can estimate the embedding rate learns roughly which bucket was used. The previous full-carrier padding hid the size completely, at the cost of maximal disturbance.
 
 ### What steg does not protect against
@@ -647,7 +664,7 @@ Two GitHub Actions workflows:
 | Images from earlier builds | Low | The pixel order changed and there is no format version field; an older image fails to decode exactly as with a wrong password. Decode it with the binary that created it. Images in the full layout written by the build just before the grouped layout still decode. |
 | Grouped images need this build | Medium | Default encodes now use the grouped layout, which older builds cannot read: they only know the full layout and report a wrong password. Use `--full` for an image an older build must decode. |
 | Default capacity is about half | Low | The default layout reserves a group for a possible decoy, so one payload can use only about half the carrier. `--full` restores the whole capacity at the cost of deniability; `encode` suggests it when a payload would fit. |
-| Deniability bounded by steganalysis | High | A decoy hides the existence of the other payload only as well as that payload's own pixel changes are hidden from steganalysis, and the partition is public. An adversary holding the decoy password uses the untouched rest of the decoy's group as an in-image reference and does better than against a lone payload: P_E 0.41 at 60 bytes, 0.27 at 252 bytes, 0.11 at 1 KiB, 0.03 at 4 KiB in a 512×512 single-channel carrier, against 0.46 / 0.40 / 0.27 / 0.14 for a whole-image detector (see [Group-aware attackers](#group-aware-attackers)). Only payloads of tens of bytes stay close to deniable, and stronger features than these would do better still. |
+| Chaff doubles the embedding rate | Medium | Before chaff, an adversary holding the decoy password used the untouched rest of the decoy's group as an in-image reference (P_E 0.41 at 60 bytes, 0.11 at 1 KiB). Chaff and symmetric layer sizes close that (P_E ≈ 0.50 at every size, 3,000 BOSSbase images), but every default image now changes twice the pixels: cover-vs-stego P_E at 0.05 bpp drops from 0.21 to 0.15. `--full` avoids the cost and gives up deniability. Only three feature sets were measured. |
 | Statistical steganalysis | Medium | At 1 bit per channel the encoder uses LSB matching, which chi-square and RS analysis (the tests in `steg detect`) do not see: a 1024×1536 photo reads `CLEAN` even when filled to capacity. A trained detector does see it. On BOSSbase (never-compressed grayscale) the SPAM + FLD ensemble reaches P_E ≈ 0.22 at 0.05 bits per pixel and ≈ 0.16 at 0.1, the same as for replacement; a short message, at the 64-byte padding floor, is 0.0035 bits per pixel in a 512×512 single-channel carrier, where the real encoder measures P_E ≈ 0.46, but medium and large payloads are still caught (P_E ≈ 0.27 at 1 KiB, 0.15 at 4 KiB; see [`stegbench`](#trained-detector-stegbench)). Stronger detectors than SPAM exist, so these are upper bounds on how hard the output is to detect. Adaptive embedding ([Next steps](#next-steps)) is the answer. With 2–8 bits per channel the encoder uses replacement, and a large payload is flagged by the built-in tests. |
 | Payload size only bucketed | Low | The padded block is a power-of-two bucket of at least 64 bytes, so the payload size is hidden only to within a factor of two, also for small payloads (64, 128, 256, … rather than one 4 KiB block as in earlier builds). The bucket is encrypted, but the number of changed pixels grows with it, so an embedding-rate estimate reveals it roughly. A payload that fills the carrier hides its size completely. |
 | Sender tag: key-compromise impersonation | Medium | Whoever steals a recipient's SSH private key can forge sender tags that recipient accepts, as if from anyone. Inherent to static Diffie-Hellman authentication; protect the key as you would for SSH. |
@@ -753,6 +770,8 @@ The real encoder matches the simulation. With the earlier 4 KiB floor, on 500 im
 
 
 ### Deniability: decoy only vs decoy + hidden
+
+> **Measured before chaff.** The numbers in this section and the next predate chaff and symmetric layer sizes (and use a 40-byte decoy, which the encoder now rejects for larger hidden payloads). With chaff, all three attackers are at P_E ≈ 0.50 for every hidden size, and a single default payload is detected like a lone payload of twice its rate: see [ADR-002](docs/adr-002-deniable-layers.md#chaff-and-symmetric-layer-sizes).
 
 The cover-vs-stego numbers above answer "is there a payload?". Deniability needs a different question: given an image that is known to hold a decoy, is there a second layer? `stegbench -layers` measures exactly that. Both classes go through the real grouped encoder, on 1 channel × 1 bit with the plane in R = G = B, as for `tool`. The negative class is `steg.Encode` with a 40-byte decoy (one layer, random group). The positive class is `steg.EncodeLayers` with the same decoy size plus a hidden payload. Everything else (SPAM + FLD ensemble, half/half splits by image) is as above.
 
@@ -917,16 +936,14 @@ two cases look alike. Design, threat model and the measurements that ruled
 out the format-free alternative are in
 [ADR-002](docs/adr-002-deniable-layers.md).
 
-**Measured effect:** `stegbench -layers` on all 10,000 BOSSbase images:
-telling decoy-only from decoy-plus-hidden images is exactly as hard as
-detecting a lone payload of the hidden layer's size (P_E 0.46 at 60 bytes,
-0.27 at 1 KiB, 0.14 at 4 KiB; see
-[Deniability](#deniability-decoy-only-vs-decoy--hidden)). A detector that
-exploits the public partition does better: with the decoy password, comparing
-the other group with the untouched rest of the decoy's group, P_E is 0.41 at
-60 bytes, 0.27 at 252 bytes and 0.11 at 1 KiB (see
-[Group-aware attackers](#group-aware-attackers)). Still open: whether the
-encoder can take that in-image reference away (ADR-002, open questions).
+**Measured effect:** before chaff, a detector holding the decoy password
+compared the other group with the untouched rest of the decoy's group and
+reached P_E 0.41 at 60 bytes and 0.11 at 1 KiB. With chaff and symmetric
+layer sizes, that attacker, one that only knows the public partition and a
+whole-image SPAM detector are all at P_E ≈ 0.50 from 60 bytes to a whole
+group (3,000 BOSSbase images). The cost: a single payload is detected against
+its cover like one of twice the rate
+([ADR-002](docs/adr-002-deniable-layers.md#chaff-and-symmetric-layer-sizes)).
 
 ### 1. Adaptive embedding
 
