@@ -350,6 +350,26 @@ block):
   placed in noisy regions) is next, to improve P_E at medium rates.
   `stegbench` is the yardstick.
 
+### Deniability: proving a hidden layer
+
+A different question for the grouped layout (`--deniable`, ADR-002): the
+attacker knows the image carries a payload and wants to prove a second,
+hidden one. `stegbench -layers` trains the detector on decoy-only images vs
+decoy + hidden images, with three attackers: whole-plane SPAM (`spam`), the
+public group partition without any password (`group`), and the decoy
+password, which reveals the decoy's group and pixels (`decoy`).
+
+- Before chaff, `decoy` reached P_E 0.41 at a 60-byte hidden payload and
+  0.12 at 1 KiB (3,000 BOSSbase images, 1 channel): a decoy-only image left
+  its second group untouched.
+- With chaff and symmetric layer sizes, every attacker is at P_E ≈ 0.50 for
+  hidden payloads from 60 bytes to a whole group, at 1 and 3 channels, with
+  the sequential and the parallel encoder (60 cells, all in 0.485–0.512,
+  within split noise of a repeated control run).
+- Not measured: richer features than these three, and an attacker that
+  compares colour channels (the corpus is grayscale). Tables and commands are
+  in ADR-002, "Chaff and symmetric layer sizes".
+
 ---
 
 ## Historical: Bootstrap Cipher (Attacks 2 and 3)
@@ -547,6 +567,7 @@ every region, including padding and the tag itself. No fix needed.
 |---|--------|------------------|-----------|--------|
 | 1 | Steganalysis: chi-square + RS | No | Only at 2–8 bits/ch with large payloads | Mitigated at 1 bit/ch: LSB matching + bounded padding read CLEAN (0/6) on `dude.png` from 31 B to full capacity (previously 6/6) |
 | 1 | Steganalysis: trained SPAM + FLD ensemble | No (needs covers from a similar source) | Yes, at the rates the tool writes | Open. On BOSSbase, P_E ≈ 0.22 at 0.05 bpp and ≈ 0.16 at 0.1 for matching and replacement alike; a short message is 0.0035 bpp in a 512×512 single-channel carrier with the 64-byte padding floor (real encoder P_E ≈ 0.46; it was 0.127 bpp and P_E ≈ 0.15 with the earlier 4 KiB floor), but 1 KiB is P_E ≈ 0.27 and 4 KiB ≈ 0.15. Stronger detectors exist. Planned: adaptive embedding (STC) |
+| 1 | Steganalysis: proving a hidden layer (`--deniable`) | Decoy password at most | No, against the measured attackers | Mitigated by chaff: whole-image, group-aware and decoy-password detectors at P_E ≈ 0.50 for every hidden size, 1 and 3 channels, sequential and parallel (3,000 BOSSbase images). Costs 2× the embedding rate vs the default layout |
 | 2 | Two-time pad on bootstrap salt | Yes | — | Fixed in c69a626 (bootstrap removed); tool removed |
 | 3 | Bootstrap CPA salt recovery | Yes + grey-box encode | — | Fixed in c69a626; tool removed |
 | – | Cheap `math/rand` traversal order (~2^31 orders) | No | Would be, now that padding is bounded | Fixed in 4fd29ba: ChaCha8 keyed by Argon2id |

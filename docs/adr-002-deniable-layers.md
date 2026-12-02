@@ -292,6 +292,37 @@ payload of twice the rate: deniability costs a factor of 2 in embedding rate.
 The full layout does not pay it and offers no deniability, which is why
 grouped is opt-in (design decision 5).
 
+### Measured: three channels and the parallel encoder
+
+The grid above is 1 channel and the sequential encoder. The same run with
+`-layer-channels 3` and/or `-parallel` (`steg.EncodeDeniableParallel` and
+`steg.EncodeLayersParallel`), the same 3,000 images, plus the 1-channel
+sequential run repeated as a control. P_E, decoy only vs decoy + hidden, range
+over the five hidden sizes (60, 252, 1020, 4092 bytes, whole group):
+
+| configuration | `spam` | `group` | `decoy` |
+|---|---|---|---|
+| 1 ch, sequential (control) | 0.502 – 0.504 | 0.496 – 0.509 | 0.495 – 0.502 |
+| 1 ch, parallel | 0.493 – 0.499 | 0.489 – 0.506 | 0.497 – 0.500 |
+| 3 ch, sequential | 0.496 – 0.502 | 0.497 – 0.507 | 0.497 – 0.512 |
+| 3 ch, parallel | 0.496 – 0.502 | 0.493 – 0.510 | 0.485 – 0.501 |
+
+    stegbench -dir BOSSbase_1.01 -n 3000 -workers 16 -layers -features spam,group,decoy -hidden 60,252,1020,4092,max [-layer-channels 3] [-parallel]
+
+All 60 cells are within the control's own spread of guessing (std over
+splits up to 0.013). The two farthest, 0.512 and 0.485, are the same attacker
+and size (`decoy`, 4092 B) in the two 3-channel runs, on opposite sides of
+0.5, and neither grows with the payload. At 3 channels the whole-group row
+changes half the R plane and is still at 0.50. The parallel workers' chunked
+write order leaves nothing these detectors see.
+
+How it was measured: BOSSbase is grayscale, so the cover plane is copied to
+R, G and B and the attackers' residuals come from R; at 3 channels R carries
+a third of each stream's bits (the `chg` column drops to a third). `group`
+and `decoy` read the salt and the decoy layer from the whole RGB image, since
+at 3 channels both span R, G and B. Not measured: an attacker that compares
+channels, which needs a colour corpus (see Open questions).
+
 The tables of the two sections above were measured before chaff, with a
 40-byte decoy, a combination the encoder now rejects for larger hidden
 payloads; they are kept as the record of why chaff exists.
@@ -306,5 +337,10 @@ payloads; they are kept as the record of why chaff exists.
   real layer. In principle there is nothing to find (both are uniformly
   random bits through the same writer), but only the three attackers above
   were measured.
+- **Colour.** All measurements are on grayscale covers, with the attackers
+  on one plane. A colour corpus, and an attacker that uses the correlation
+  between R, G and B, would test 3-channel deniability properly. Chaff fills
+  the other group in the decoy-only class too, so a channel comparison should
+  see both classes alike, but that is an argument, not a measurement.
 - **More layers.** More than two groups would cut each group's capacity
   further and widen the group-aware signal; not planned.

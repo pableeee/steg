@@ -87,10 +87,11 @@ type config struct {
 	csvPath   string
 	progress  bool
 
-	layers   bool     // -layers mode: decoy only vs decoy + hidden
-	decoy    int      // decoy payload size in bytes, or decoyMatch / hiddenMax
-	hidden   []int    // hidden payload sizes in bytes; hiddenMax = whole group
-	features []string // -layers: feature sets (attackers), see attack.go
+	layers   bool      // -layers mode: decoy only vs decoy + hidden
+	decoy    int       // decoy payload size in bytes, or decoyMatch / hiddenMax
+	hidden   []int     // hidden payload sizes in bytes; hiddenMax = whole group
+	features []string  // -layers: feature sets (attackers), see attack.go
+	lopts    layerOpts // -layers: -layer-channels and -parallel
 }
 
 func main() {
@@ -130,6 +131,8 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&decoy, "decoy", "match", "-layers: decoy payload size in bytes, max (a whole group) or match (the same size as each row's hidden payload); "+
 		"the encoder rejects a decoy whose padding bucket is smaller than the hidden payload's")
 	fs.StringVar(&hidden, "hidden", "60,252,1020,4092,max", "-layers: comma-separated hidden payload sizes in bytes; max = the whole group")
+	fs.IntVar(&cfg.lopts.channels, "layer-channels", 1, "-layers: channels the encoder writes at 1 bit each (1-3); the cover plane is copied to R, G and B and the attackers' residuals come from R")
+	fs.BoolVar(&cfg.lopts.parallel, "parallel", false, "-layers: write with steg.EncodeDeniableParallel and steg.EncodeLayersParallel")
 	fs.StringVar(&features, "features", featSPAM, "-layers: comma-separated feature sets, one attacker each: spam (whole plane), "+
 		"group (public partition, no password), decoy (decoy password known); all rows of a hidden size share the same images")
 	if err := fs.Parse(args); err != nil {
@@ -221,7 +224,13 @@ func parseFlags(args []string) (config, error) {
 			}
 			cfg.features = append(cfg.features, f)
 		}
+		if c := cfg.lopts.channels; c < 1 || c > 3 {
+			return cfg, fmt.Errorf("-layer-channels %d must be 1, 2 or 3", c)
+		}
 	} else {
+		if cfg.lopts != (layerOpts{channels: 1}) {
+			return cfg, errors.New("-layer-channels and -parallel apply to -layers only")
+		}
 		if features != featSPAM {
 			return cfg, errors.New("-features applies to -layers only; without it the detector is always spam")
 		}
@@ -545,7 +554,7 @@ func processImage(path string, cfg config, cells []cell, pt *phaseTimes, buf *[]
 	} else {
 		var f []float64
 		var chi, rs bool
-		timed(&pt.spam, func() { f, err = extractFeatures(featSPAM, neg, p.width, p.height) })
+		timed(&pt.spam, func() { f, err = extractFeatures(featSPAM, neg, nil, p.width, p.height, 1) })
 		if err != nil {
 			res.err = fmt.Errorf("%s features: %w", featSPAM, err)
 			return res
@@ -556,6 +565,10 @@ func processImage(path string, cfg config, cells []cell, pt *phaseTimes, buf *[]
 		}
 	}
 
+	// negImg and stegoImg are the whole images behind neg and stego in
+	// -layers mode, for attackers that read the salt or the decoy layer.
+	var negImg, stegoImg *image.RGBA
+	ch := cfg.lopts.channels
 	res.stego = make([]stegoOut, len(cells))
 	for c, cl := range cells {
 		so := &res.stego[c]
@@ -565,9 +578,9 @@ func processImage(path string, cfg config, cells []cell, pt *phaseTimes, buf *[]
 			prev := res.stego[c-1]
 			so.chi, so.rs, so.effRate, so.chgRate = prev.chi, prev.rs, prev.effRate, prev.chgRate
 			res.coverChi[c], res.coverRS[c] = res.coverChi[c-1], res.coverRS[c-1]
-			timed(&pt.spam, func() { res.cover[c], err = extractFeatures(cl.fname, neg, p.width, p.height) })
+			timed(&pt.spam, func() { res.cover[c], err = extractFeatures(cl.fname, neg, negImg, p.width, p.height, ch) })
 			if err == nil {
-				timed(&pt.spam, func() { so.feat, err = extractFeatures(cl.fname, stego, p.width, p.height) })
+				timed(&pt.spam, func() { so.feat, err = extractFeatures(cl.fname, stego, stegoImg, p.width, p.height, ch) })
 			}
 			if err != nil {
 				res.err = fmt.Errorf("%s @ %s: %w", cl.method, cl.key(), err)
@@ -578,13 +591,15 @@ func processImage(path string, cfg config, cells []cell, pt *phaseTimes, buf *[]
 		rng := rand.New(rand.NewChaCha8(deriveSeed("embed", cfg.seed, name, cl.method, cl.embedKey())))
 		if cl.method == methodLayers {
 			var plan layersPlan
-			plan, err = planLayers(p.width, p.height, cl.hidden, cfg.decoy)
+			plan, err = planLayers(p.width, p.height, cl.hidden, cfg.decoy, ch)
 			if err == nil {
 				negRng := rand.New(rand.NewChaCha8(deriveSeed("embed", cfg.seed, name, "decoy", cl.embedKey())))
-				timed(&pt.embed, func() { _, err = embedDecoy(neg, p.pix, p.width, p.height, plan.decoyLen, negRng) })
+				timed(&pt.embed, func() {
+					negImg, _, err = embedDecoy(neg, p.pix, p.width, p.height, plan.decoyLen, cfg.lopts, negRng)
+				})
 			}
 			if err == nil {
-				timed(&pt.spam, func() { res.cover[c], err = extractFeatures(cl.fname, neg, p.width, p.height) })
+				timed(&pt.spam, func() { res.cover[c], err = extractFeatures(cl.fname, neg, negImg, p.width, p.height, ch) })
 			}
 			if err != nil {
 				res.err = fmt.Errorf("decoy @ %s: %w", cl.key(), err)
@@ -593,7 +608,7 @@ func processImage(path string, cfg config, cells []cell, pt *phaseTimes, buf *[]
 			timed(&pt.detect, func() { res.coverChi[c], res.coverRS[c] = detectFlags(neg, p.width, p.height) })
 			timed(&pt.embed, func() {
 				var changed int
-				changed, err = embedLayers(stego, p.pix, p.width, p.height, plan, rng)
+				stegoImg, changed, err = embedLayers(stego, p.pix, p.width, p.height, plan, cfg.lopts, rng)
 				so.effRate = plan.effRate
 				so.chgRate = float64(changed) / float64(n)
 			})
@@ -601,7 +616,7 @@ func processImage(path string, cfg config, cells []cell, pt *phaseTimes, buf *[]
 				res.err = fmt.Errorf("%s @ %s: %w", cl.method, cl.key(), err)
 				return res
 			}
-			timed(&pt.spam, func() { so.feat, err = extractFeatures(cl.fname, stego, p.width, p.height) })
+			timed(&pt.spam, func() { so.feat, err = extractFeatures(cl.fname, stego, stegoImg, p.width, p.height, ch) })
 			if err != nil {
 				res.err = err
 				return res
@@ -642,7 +657,7 @@ func processImage(path string, cfg config, cells []cell, pt *phaseTimes, buf *[]
 			res.err = fmt.Errorf("%s @ %s: %w", cl.method, cl.key(), err)
 			return res
 		}
-		timed(&pt.spam, func() { so.feat, err = extractFeatures(cl.fname, stego, p.width, p.height) })
+		timed(&pt.spam, func() { so.feat, err = extractFeatures(cl.fname, stego, nil, p.width, p.height, 1) })
 		if err != nil {
 			res.err = err
 			return res
@@ -679,8 +694,12 @@ func printReport(out io.Writer, cfg config, rep *report, ok []*imageOut) {
 		case hiddenMax:
 			decoy = "a decoy filling its group"
 		}
-		fmt.Fprintf(out, "mode:      -layers: negative = steg.EncodeDeniable with %s (grouped, 1 ch × 1 bit);\n", decoy)
-		fmt.Fprintf(out, "           positive = steg.EncodeLayers with the same decoy size + a hidden payload per row\n")
+		par := ""
+		if cfg.lopts.parallel {
+			par = "Parallel"
+		}
+		fmt.Fprintf(out, "mode:      -layers: negative = steg.EncodeDeniable%s with %s (grouped, %d ch × 1 bit);\n", par, decoy, cfg.lopts.channels)
+		fmt.Fprintf(out, "           positive = steg.EncodeLayers%s with the same decoy size + a hidden payload per row\n", par)
 		fmt.Fprintf(out, "features:  %s (spam: whole plane; group: public partition, no password; decoy: decoy password known)\n",
 			strings.Join(cfg.features, ", "))
 	} else {

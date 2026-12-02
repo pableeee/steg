@@ -207,9 +207,9 @@ many pixels as a default one, which makes it easier to tell from its cover (see
 What deniability rests on: someone who has the decoy password can compute
 exactly which pixels the decoy uses, but the other half looks the same
 whether it holds a hidden payload or chaff. Measured on BOSSbase (3,000
-images, 512×512, one channel), a trained detector tells decoy-only from
-decoy-plus-hidden images no better than guessing at every hidden size, even
-with the decoy password
+images, 512×512, one and three channels, sequential and parallel encoder), a
+trained detector tells decoy-only from decoy-plus-hidden images no better
+than guessing at every hidden size, even with the decoy password
 (see [ADR-002](docs/adr-002-deniable-layers.md#chaff-and-symmetric-layer-sizes)).
 What remains detectable is that the image carries *something*, as for any
 payload, and at twice the rate.

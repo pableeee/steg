@@ -30,7 +30,7 @@ func TestDecoyFeaturesSeeHiddenLayer(t *testing.T) {
 	var sumSingle, sumLayered float64
 	for range trials {
 		single := make([]uint8, w*h)
-		if _, err := embedDecoy(single, cover, w, h, size, rng); err != nil {
+		if _, _, err := embedDecoy(single, cover, w, h, size, layerOpts{channels: 1}, rng); err != nil {
 			t.Fatal(err)
 		}
 		m := planeImage(single, w, h)
@@ -50,16 +50,16 @@ func TestDecoyFeaturesSeeHiddenLayer(t *testing.T) {
 			single[p] = cover[p]
 		}
 
-		plan, err := planLayers(w, h, size, decoyMatch)
+		plan, err := planLayers(w, h, size, decoyMatch, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		layered := make([]uint8, w*h)
-		if _, err := embedLayers(layered, cover, w, h, plan, rng); err != nil {
+		if _, _, err := embedLayers(layered, cover, w, h, plan, layerOpts{channels: 1}, rng); err != nil {
 			t.Fatal(err)
 		}
 		zeroDiff := func(pix []uint8, kind string) float64 {
-			f, err := extractFeatures(kind, pix, w, h)
+			f, err := extractFeatures(kind, pix, planeImage(pix, w, h), w, h, 1)
 			if err != nil {
 				t.Fatal(err)
 			}

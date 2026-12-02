@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"image"
 
 	"github.com/pableeee/steg/steg"
 	"github.com/pableeee/steg/steg/analysis"
@@ -38,17 +39,17 @@ func featureDim(kind string) int {
 	return 2 * analysis.ResidualDim
 }
 
-// extractFeatures computes the feature set kind of a plane written by the
-// grouped encoder at 1 channel × 1 bit (featGroup and featDecoy read the salt
-// and, for featDecoy, the decoy layer from the plane itself, as an attacker
-// would from the image).
-func extractFeatures(kind string, pix []uint8, w, h int) ([]float64, error) {
+// extractFeatures computes the feature set kind of an image written by the
+// grouped encoder at channels × 1 bit. The residuals come from pix, the R
+// plane; featGroup and featDecoy read the salt and, for featDecoy, the decoy
+// layer from img, the whole image, as an attacker would. img may be nil for
+// featSPAM.
+func extractFeatures(kind string, pix []uint8, img *image.RGBA, w, h, channels int) ([]float64, error) {
 	switch kind {
 	case featSPAM:
 		return analysis.SPAM(pix, w, h)
 	case featGroup:
-		img := planeImage(pix, w, h)
-		g0, g1, err := steg.PublicGroups(img, 1, 1)
+		g0, g1, err := steg.PublicGroups(img, 1, channels)
 		if err != nil {
 			return nil, err
 		}
@@ -65,12 +66,11 @@ func extractFeatures(kind string, pix []uint8, w, h int) ([]float64, error) {
 		}
 		return diffAndRef(f0, f1), nil
 	case featDecoy:
-		img := planeImage(pix, w, h)
-		g0, g1, err := steg.PublicGroups(img, 1, 1)
+		g0, g1, err := steg.PublicGroups(img, 1, channels)
 		if err != nil {
 			return nil, err
 		}
-		gd, written, err := steg.LayerFootprint(img, toolPassword, 1, 1)
+		gd, written, err := steg.LayerFootprint(img, toolPassword, 1, channels)
 		if err != nil {
 			return nil, fmt.Errorf("decoy password: %w", err)
 		}
