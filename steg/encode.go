@@ -16,22 +16,15 @@ import (
 // bitsPerChannel bits (1..8) of the first channels channels (1 = R, 2 = R+G,
 // 3 = R+G+B) of the pixels it writes.
 //
-// It uses the grouped layout, the default: after the salt pixels the carrier
-// is split in two disjoint pixel groups, and the payload goes to one of them,
-// chosen at random. The other group gets chaff: a stream of the same length
-// written the same way under random keys, which no password decodes. An
-// image written this way is meant to be indistinguishable from one written
-// by EncodeLayers, whose decoy and hidden payloads occupy both groups with
-// streams of that same length, so revealing this image's password says
-// nothing about whether a second layer exists (see
-// docs/adr-002-deniable-layers.md). The chaff doubles the pixels changed,
-// which makes the image easier to tell from its cover. The payload may be up
-// to CapacityBytes long, about half the carrier; EncodeFull uses the whole
-// carrier and writes no chaff.
+// It uses the full layout, the default: the payload's pixel order spans the
+// whole carrier after the salt, so the payload may be up to CapacityBytes
+// long. It offers no deniability: a revealed full-layout payload leaves no
+// room for a second one. EncodeDeniable and EncodeLayers use the grouped
+// layout instead.
 //
 // The payload is padded with random bytes to a power-of-two bucket of at least
-// MinPaddedBlock bytes (see paddedSize), or to the whole group when the bucket
-// does not fit; only the pixels that stream prefix and the chaff map to are
+// MinPaddedBlock bytes (see paddedSize), or to the whole capacity when the
+// bucket does not fit; only the pixels that stream prefix maps to are
 // written, the rest of m is left untouched.
 //
 // m must be an *image.RGBA or *image.NRGBA: their 8-bit channels are modified
@@ -44,6 +37,24 @@ import (
 // Invalid settings are rejected the same way. Decode and DecodeParallel read
 // every layout.
 func Encode(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
+	return encodeFull(m, pass, r, bitsPerChannel, channels, false, nil)
+}
+
+// EncodeDeniable hides the contents of r in m like Encode, but in the grouped
+// layout: after the salt pixels the carrier is split in two disjoint pixel
+// groups, and the payload goes to one of them, chosen at random. The other
+// group gets chaff: a stream of the same length written the same way under
+// random keys, which no password decodes. An image written this way is meant
+// to be indistinguishable from one written by EncodeLayers, whose decoy and
+// hidden payloads occupy both groups with streams of that same length, so
+// revealing this image's password says nothing about whether a second layer
+// exists (see docs/adr-002-deniable-layers.md).
+//
+// The price: the payload may be up to DeniableCapacityBytes long, a little
+// under half of CapacityBytes, and the chaff doubles the pixels changed,
+// which makes the image easier to tell from its cover than one Encode writes
+// for the same payload.
+func EncodeDeniable(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
 	payload, err := io.ReadAll(r)
 	if err != nil {
 		return err
@@ -51,18 +62,8 @@ func Encode(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int
 	return encodeGrouped(m, []Layer{{Pass: pass, Payload: payload}}, bitsPerChannel, channels, false, nil)
 }
 
-// EncodeFull hides the contents of r in m like Encode, but in the full layout:
-// the payload's pixel order spans the whole carrier after the salt, so it may
-// be up to FullCapacityBytes long, about twice CapacityBytes. This is the
-// layout of every image written before the grouped layout existed. It offers
-// no deniability: a payload larger than CapacityBytes can only be in the full
-// layout, and a revealed full-layout payload leaves no room for a second one.
-func EncodeFull(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
-	return encodeFull(m, pass, r, bitsPerChannel, channels, false, nil)
-}
-
-// encodeFull is EncodeFull and EncodeFullParallel, plus a sender tag when auth
-// is not nil (EncodeFullAuth, EncodeFullAuthParallel).
+// encodeFull is Encode and EncodeParallel, plus a sender tag when auth
+// is not nil (EncodeAuth, EncodeAuthParallel).
 func encodeFull(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int,
 	parallel bool, auth *SenderAuth) error {
 	if err := validateCarrier(m, bitsPerChannel, channels); err != nil {
@@ -75,7 +76,7 @@ func encodeFull(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels
 	if err != nil {
 		return err
 	}
-	padded, err := buildPaddedPayload(realPayload, auth.reserve(), FullCapacityBytes(m, bitsPerChannel, channels))
+	padded, err := buildPaddedPayload(realPayload, auth.reserve(), CapacityBytes(m, bitsPerChannel, channels))
 	if err != nil {
 		return err
 	}

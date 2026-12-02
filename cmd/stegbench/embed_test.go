@@ -198,8 +198,8 @@ func TestEmbedSimDeterministic(t *testing.T) {
 
 func TestPlanTool512(t *testing.T) {
 	const w, h = 512, 512
-	capacity := steg.FullCapacityForDims(w, h, 1, 1) // 32712
-	want := map[float64]int{                         // requested rate -> block
+	capacity := steg.CapacityForDims(w, h, 1, 1) // 32712
+	want := map[float64]int{                     // requested rate -> block
 		0.0035: 64, 0.0094: 256, 0.05: 2048, 0.1: 4096, 0.2: 8192, 0.4: 16384, 1.0: capacity + 4,
 	}
 	for rate, block := range want {
@@ -254,7 +254,7 @@ func TestEmbedToolMatchesPlan(t *testing.T) {
 
 func TestPlanLayers512(t *testing.T) {
 	const w, h = 512, 512
-	capacity := steg.CapacityForDims(w, h, 1, 1)
+	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)
 	want := map[int]int{ // hidden payload -> block
 		0: 64, 60: 64, 61: 128, 252: 256, 1020: 1024, 4092: 4096, 4093: 8192,
 		hiddenMax: capacity + 4, capacity: capacity + 4,
@@ -281,7 +281,7 @@ func TestPlanLayers512(t *testing.T) {
 
 func TestPlanLayersDecoy(t *testing.T) {
 	const w, h = 512, 512
-	capacity := steg.CapacityForDims(w, h, 1, 1)
+	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)
 	for _, tc := range []struct{ hidden, decoy, want int }{
 		{1020, decoyMatch, 1020}, {hiddenMax, decoyMatch, capacity},
 		{60, hiddenMax, capacity}, {60, 40, 40},
@@ -300,7 +300,7 @@ func TestPlanLayersDecoy(t *testing.T) {
 // included) is closest to the rate, and embedGrouped decodes back.
 func TestPlanAndEmbedGrouped(t *testing.T) {
 	const w, h = 512, 512
-	capacity := steg.CapacityForDims(w, h, 1, 1)
+	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)
 	for rate, block := range map[float64]int{
 		0.0035: 64, 0.0094: 256, 0.0328: 1024, 0.1265: 4096, 0.4998: capacity + 4,
 	} {

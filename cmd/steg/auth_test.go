@@ -85,7 +85,7 @@ func (f authFixture) encodeAuth(t *testing.T, par bool, set func()) error {
 	encoderFlags.key = testPass
 	// The flags are globals: clear the authentication ones a previous call set.
 	encoderFlags.authKey, encoderFlags.to, encoderFlags.toGithub = "", "", ""
-	encoderFlags.full, encoderFlags.decoyInput, encoderFlags.decoyKey = false, "", ""
+	encoderFlags.deniable, encoderFlags.decoyInput, encoderFlags.decoyKey = false, "", ""
 	set()
 	return runEncode()
 }
@@ -135,7 +135,7 @@ func TestAuthCLIRoundTrip(t *testing.T) {
 	}
 }
 
-// --auth-key works with --full, and with --decoy-input it tags the main
+// --auth-key works with --deniable, and with --decoy-input it tags the main
 // (hidden) payload only.
 func TestAuthCLILayouts(t *testing.T) {
 	for _, par := range []bool{false, true} {
@@ -144,12 +144,12 @@ func TestAuthCLILayouts(t *testing.T) {
 
 		if err := f.encodeAuth(t, par, func() {
 			encoderFlags.authKey, encoderFlags.to = f.alice.privPath, f.bob.pubPath
-			encoderFlags.full = true
+			encoderFlags.deniable = true
 		}); err != nil {
-			t.Fatalf("parallel=%v: --full encode: %v", par, err)
+			t.Fatalf("parallel=%v: --deniable encode: %v", par, err)
 		}
 		if got, _, err := f.decodeAuth(t, par, fromAlice); err != nil || string(got) != string(f.payload) {
-			t.Fatalf("parallel=%v: --full decode: %v", par, err)
+			t.Fatalf("parallel=%v: --deniable decode: %v", par, err)
 		}
 
 		decoyPath := filepath.Join(f.dir, "decoy.txt")

@@ -31,7 +31,7 @@ var anyDecoders = []struct {
 // interact.
 func TestEncodeLayersRoundTrip(t *testing.T) {
 	for _, c := range []struct{ bpc, ch int }{{1, 3}, {1, 1}, {2, 2}, {8, 3}} {
-		capacity := steg.CapacityForDims(256, 256, c.bpc, c.ch)
+		capacity := steg.DeniableCapacityForDims(256, 256, c.bpc, c.ch)
 		for _, sizes := range [][2]int{{24, 16}, {5000, 16}, {16, 60}, {capacity, 0}, {capacity, capacity}} {
 			if sizes[0] > capacity || sizes[1] > capacity {
 				continue
@@ -59,23 +59,23 @@ func TestEncodeLayersRoundTrip(t *testing.T) {
 	}
 }
 
-// The grouped layout holds at most CapacityBytes per payload; EncodeFull takes
-// up to FullCapacityBytes, and Decode reads both.
+// The grouped layout holds at most DeniableCapacityBytes per payload; Encode takes
+// up to CapacityBytes, and Decode reads both.
 func TestGroupedAndFullCapacity(t *testing.T) {
 	const w, h, bpc, ch = 200, 150, 1, 3
-	grouped := steg.CapacityForDims(w, h, bpc, ch)
-	full := steg.FullCapacityForDims(w, h, bpc, ch)
+	grouped := steg.DeniableCapacityForDims(w, h, bpc, ch)
+	full := steg.CapacityForDims(w, h, bpc, ch)
 	require.Greater(t, full, 2*grouped)
 
 	m := noisyImage(w, h, 2)
-	err := steg.Encode(m, []byte("pw"), bytes.NewReader(make([]byte, grouped+1)), bpc, ch)
+	err := steg.EncodeDeniable(m, []byte("pw"), bytes.NewReader(make([]byte, grouped+1)), bpc, ch)
 	require.ErrorContains(t, err, "payload too large")
 	err = steg.EncodeLayers(m, steg.Layer{Pass: []byte("a"), Payload: []byte("x")},
 		steg.Layer{Pass: []byte("b"), Payload: make([]byte, grouped+1)}, bpc, ch)
 	require.ErrorContains(t, err, "hidden layer")
 
 	payload := subImagePayload(full)
-	require.NoError(t, steg.EncodeFull(m, []byte("pw"), bytes.NewReader(payload), bpc, ch))
+	require.NoError(t, steg.Encode(m, []byte("pw"), bytes.NewReader(payload), bpc, ch))
 	got, err := steg.Decode(m, []byte("pw"), bpc, ch)
 	require.NoError(t, err)
 	require.Equal(t, payload, got)

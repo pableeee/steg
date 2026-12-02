@@ -44,8 +44,8 @@ func TestParallelMultiChunkRoundTrip(t *testing.T) {
 				capacity int
 				encode   func(draw.Image, []byte, io.Reader, int, int) error
 			}{
-				{"grouped", steg.CapacityBytes(m, tc.bitsPerChannel, tc.chans), steg.EncodeParallel},
-				{"full", steg.FullCapacityBytes(m, tc.bitsPerChannel, tc.chans), steg.EncodeFullParallel},
+				{"grouped", steg.DeniableCapacityBytes(m, tc.bitsPerChannel, tc.chans), steg.EncodeDeniableParallel},
+				{"full", steg.CapacityBytes(m, tc.bitsPerChannel, tc.chans), steg.EncodeParallel},
 			} {
 				require.Greater(t, layout.capacity, 0)
 				payload := make([]byte, layout.capacity)

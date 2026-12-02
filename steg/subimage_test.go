@@ -22,7 +22,7 @@ func TestSubImageRoundTrip(t *testing.T) {
 	pass := []byte("testpass")
 	payload := []byte("payload hidden in a sub-image with a non-zero origin")
 
-	require.NoError(t, steg.Encode(sub, pass, bytes.NewReader(payload), 1, 3))
+	require.NoError(t, steg.EncodeDeniable(sub, pass, bytes.NewReader(payload), 1, 3))
 
 	got, err := steg.Decode(sub, pass, 1, 3)
 	require.NoError(t, err)
@@ -38,7 +38,7 @@ func TestSubImageWritesStayInBounds(t *testing.T) {
 
 	sub := full.SubImage(image.Rect(64, 64, 192, 192)).(*image.RGBA)
 	payload := []byte("bounded write")
-	require.NoError(t, steg.Encode(sub, []byte("testpass"), bytes.NewReader(payload), 1, 3))
+	require.NoError(t, steg.EncodeDeniable(sub, []byte("testpass"), bytes.NewReader(payload), 1, 3))
 
 	r := sub.Bounds()
 	for y := full.Bounds().Min.Y; y < full.Bounds().Max.Y; y++ {
@@ -95,7 +95,7 @@ func TestSubImageParallelRoundTrip(t *testing.T) {
 
 			t.Run("EncodeParallel_DecodeParallel", func(t *testing.T) {
 				sub := newSub()
-				require.NoError(t, steg.EncodeParallel(sub, pass, bytes.NewReader(payload), tc.bitsPerChannel, tc.channels))
+				require.NoError(t, steg.EncodeDeniableParallel(sub, pass, bytes.NewReader(payload), tc.bitsPerChannel, tc.channels))
 				got, err := steg.DecodeParallel(sub, pass, tc.bitsPerChannel, tc.channels)
 				require.NoError(t, err)
 				require.Equal(t, payload, got)
@@ -103,7 +103,7 @@ func TestSubImageParallelRoundTrip(t *testing.T) {
 
 			t.Run("EncodeParallel_Decode", func(t *testing.T) {
 				sub := newSub()
-				require.NoError(t, steg.EncodeParallel(sub, pass, bytes.NewReader(payload), tc.bitsPerChannel, tc.channels))
+				require.NoError(t, steg.EncodeDeniableParallel(sub, pass, bytes.NewReader(payload), tc.bitsPerChannel, tc.channels))
 				got, err := steg.Decode(sub, pass, tc.bitsPerChannel, tc.channels)
 				require.NoError(t, err)
 				require.Equal(t, payload, got)
@@ -111,7 +111,7 @@ func TestSubImageParallelRoundTrip(t *testing.T) {
 
 			t.Run("Encode_DecodeParallel", func(t *testing.T) {
 				sub := newSub()
-				require.NoError(t, steg.Encode(sub, pass, bytes.NewReader(payload), tc.bitsPerChannel, tc.channels))
+				require.NoError(t, steg.EncodeDeniable(sub, pass, bytes.NewReader(payload), tc.bitsPerChannel, tc.channels))
 				got, err := steg.DecodeParallel(sub, pass, tc.bitsPerChannel, tc.channels)
 				require.NoError(t, err)
 				require.Equal(t, payload, got)
@@ -120,7 +120,7 @@ func TestSubImageParallelRoundTrip(t *testing.T) {
 	}
 }
 
-// TestSubImageParallelWritesStayInBounds verifies EncodeParallel only touches
+// TestSubImageParallelWritesStayInBounds verifies EncodeDeniableParallel only touches
 // pixels inside the carrier's bounds. The cursor writes the shared Pix slice
 // directly, without the clipping (*image.RGBA).Set applies, so a cursor that
 // addressed pixels outside its sub-image would show up here as modified
@@ -134,7 +134,7 @@ func TestSubImageParallelWritesStayInBounds(t *testing.T) {
 
 			sub := full.SubImage(tc.rect).(*image.RGBA)
 			payload := subImagePayload(tc.payloadLen)
-			require.NoError(t, steg.EncodeParallel(sub, []byte("testpass"), bytes.NewReader(payload), tc.bitsPerChannel, tc.channels))
+			require.NoError(t, steg.EncodeDeniableParallel(sub, []byte("testpass"), bytes.NewReader(payload), tc.bitsPerChannel, tc.channels))
 
 			changedInside := false
 			for y := full.Bounds().Min.Y; y < full.Bounds().Max.Y; y++ {
@@ -148,7 +148,7 @@ func TestSubImageParallelWritesStayInBounds(t *testing.T) {
 					require.True(t, same, "pixel (%d,%d) outside sub-image bounds was modified", x, y)
 				}
 			}
-			require.True(t, changedInside, "EncodeParallel modified no pixel inside the sub-image")
+			require.True(t, changedInside, "EncodeDeniableParallel modified no pixel inside the sub-image")
 		})
 	}
 }

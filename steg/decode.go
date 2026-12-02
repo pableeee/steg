@@ -14,8 +14,9 @@ import (
 )
 
 // Decode extracts the payload hidden in m under pass with the same settings,
-// by Encode, EncodeParallel, EncodeLayers (either layer), EncodeFull or
-// EncodeFullParallel. m must be an *image.RGBA or *image.NRGBA (see Encode);
+// by Encode, EncodeParallel, EncodeDeniable, EncodeDeniableParallel or
+// EncodeLayers (either layer). m must be an *image.RGBA or *image.NRGBA (see
+// Encode);
 // other types and invalid settings are rejected.
 //
 // Nothing in the image records the layout. Decode reads the salt, runs
@@ -73,7 +74,7 @@ func decodePadded(m draw.Image, pass []byte, bitsPerChannel, channels int,
 	// Grouped layout: the layer may be in either group. A try in the wrong
 	// layout costs only the shuffle of the pixels of its length field: the
 	// length decrypts to garbage and is rejected before the rest is shuffled.
-	maxGroup := int64(CapacityBytes(m, bitsPerChannel, channels)) + 4
+	maxGroup := int64(DeniableCapacityBytes(m, bitsPerChannel, channels)) + 4
 	if padded, err := tryStream(m, keys, g0, 0, 0, maxGroup, read, bitsPerChannel, channels); err == nil {
 		return padded, salt, nil
 	}
@@ -82,7 +83,7 @@ func decodePadded(m draw.Image, pass []byte, bitsPerChannel, channels int,
 		return padded, salt, nil
 	}
 
-	// Full layout, the only one before grouped images existed. The partition
+	// Full layout, the default. The partition
 	// shuffled order[k:] in place, so start again from the unshuffled order;
 	// its public prefix, which holds the salt, is the same. Its error is the
 	// one reported when every layout fails.
@@ -91,7 +92,7 @@ func decodePadded(m draw.Image, pass []byte, bitsPerChannel, channels int,
 	if err != nil {
 		return nil, salt, err
 	}
-	maxFull := int64(FullCapacityBytes(m, bitsPerChannel, channels)) + 4
+	maxFull := int64(CapacityBytes(m, bitsPerChannel, channels)) + 4
 	padded, err := tryStream(m, keys, order, k, saltBytes*8, maxFull, read, bitsPerChannel, channels)
 	if err != nil {
 		return nil, salt, err

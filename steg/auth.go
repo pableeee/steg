@@ -68,10 +68,9 @@ type Verifier interface {
 
 var errAuthKeys = errors.New("steg: sender authentication needs X25519 sender and recipient keys")
 
-// EncodeAuth is Encode (grouped layout) with a sender tag: the recipient of
-// auth can check with DecodeAuth that auth.Sender wrote the payload. The
-// payload may be up to AuthCapacityBytes long.
-func EncodeAuth(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int, auth SenderAuth) error {
+// EncodeDeniableAuth is EncodeDeniable (grouped layout) with a sender tag.
+// The payload may be up to DeniableAuthCapacityBytes long.
+func EncodeDeniableAuth(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int, auth SenderAuth) error {
 	payload, err := io.ReadAll(r)
 	if err != nil {
 		return err
@@ -79,8 +78,9 @@ func EncodeAuth(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels
 	return encodeGrouped(m, []Layer{{Pass: pass, Payload: payload}}, bitsPerChannel, channels, false, &auth)
 }
 
-// EncodeAuthParallel is EncodeAuth on the parallel path (see EncodeParallel).
-func EncodeAuthParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int, auth SenderAuth) error {
+// EncodeDeniableAuthParallel is EncodeDeniableAuth on the parallel path (see
+// EncodeDeniableParallel).
+func EncodeDeniableAuthParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int, auth SenderAuth) error {
 	payload, err := io.ReadAll(r)
 	if err != nil {
 		return err
@@ -88,20 +88,21 @@ func EncodeAuthParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, 
 	return encodeGrouped(m, []Layer{{Pass: pass, Payload: payload}}, bitsPerChannel, channels, true, &auth)
 }
 
-// EncodeFullAuth is EncodeFull with a sender tag. The payload may be up to
-// FullAuthCapacityBytes long.
-func EncodeFullAuth(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int, auth SenderAuth) error {
+// EncodeAuth is Encode with a sender tag: the recipient of auth can check
+// with DecodeAuth that auth.Sender wrote the payload. The payload may be up to
+// AuthCapacityBytes long.
+func EncodeAuth(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int, auth SenderAuth) error {
 	return encodeFull(m, pass, r, bitsPerChannel, channels, false, &auth)
 }
 
-// EncodeFullAuthParallel is EncodeFullAuth on the parallel path.
-func EncodeFullAuthParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int, auth SenderAuth) error {
+// EncodeAuthParallel is EncodeAuth on the parallel path.
+func EncodeAuthParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int, auth SenderAuth) error {
 	return encodeFull(m, pass, r, bitsPerChannel, channels, true, &auth)
 }
 
 // EncodeLayersAuth is EncodeLayers with a sender tag on the hidden layer only;
 // the decoy is not authenticated. The hidden payload may be up to
-// AuthCapacityBytes long, the decoy up to CapacityBytes.
+// DeniableAuthCapacityBytes long, the decoy up to DeniableCapacityBytes.
 func EncodeLayersAuth(m draw.Image, decoy, hidden Layer, bitsPerChannel, channels int, auth SenderAuth) error {
 	return encodeGrouped(m, []Layer{decoy, hidden}, bitsPerChannel, channels, false, &auth)
 }
@@ -140,16 +141,17 @@ func DecodeAuthParallel(m draw.Image, pass []byte, bitsPerChannel, channels int,
 	return checkAuth(padded, salt[:], v)
 }
 
-// AuthCapacityBytes is CapacityBytes for EncodeAuth (and the hidden layer of
-// EncodeLayersAuth): the capacity minus the sender tag, or 0.
-func AuthCapacityBytes(m image.Image, bitsPerChannel, channels int) int {
-	return max(CapacityBytes(m, bitsPerChannel, channels)-AuthTagSize, 0)
+// DeniableAuthCapacityBytes is DeniableCapacityBytes for EncodeDeniableAuth
+// (and the hidden layer of EncodeLayersAuth): the capacity minus the sender
+// tag, or 0.
+func DeniableAuthCapacityBytes(m image.Image, bitsPerChannel, channels int) int {
+	return max(DeniableCapacityBytes(m, bitsPerChannel, channels)-AuthTagSize, 0)
 }
 
-// FullAuthCapacityBytes is FullCapacityBytes for EncodeFullAuth: the capacity
+// AuthCapacityBytes is CapacityBytes for EncodeAuth: the capacity
 // minus the sender tag, or 0.
-func FullAuthCapacityBytes(m image.Image, bitsPerChannel, channels int) int {
-	return max(FullCapacityBytes(m, bitsPerChannel, channels)-AuthTagSize, 0)
+func AuthCapacityBytes(m image.Image, bitsPerChannel, channels int) int {
+	return max(CapacityBytes(m, bitsPerChannel, channels)-AuthTagSize, 0)
 }
 
 // checkAuth splits the authenticated padded block into the payload and the

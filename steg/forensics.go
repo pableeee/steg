@@ -59,7 +59,7 @@ func LayerFootprint(m draw.Image, pass []byte, bitsPerChannel, channels int) (gr
 		return append([]uint32(nil), s.order[from:to+1]...)
 	}
 
-	maxGroup := int64(CapacityBytes(m, bitsPerChannel, channels)) + 4
+	maxGroup := int64(DeniableCapacityBytes(m, bitsPerChannel, channels)) + 4
 	g0, g1 := cursors.PixelGroups(order, k, salt[:])
 	for i, g := range [][]uint32{g0, g1} {
 		s := groupStream(g, keys)
@@ -69,7 +69,7 @@ func LayerFootprint(m draw.Image, pass []byte, bitsPerChannel, channels int) (gr
 	}
 	cursors.FinishPixelOrder(order, k, keys.orderKey)
 	s := fullStream(order)
-	maxFull := int64(FullCapacityBytes(m, bitsPerChannel, channels)) + 4
+	maxFull := int64(CapacityBytes(m, bitsPerChannel, channels)) + 4
 	padded, err := readStream(m, keys, s, maxFull, bitsPerChannel, channels)
 	if err != nil {
 		return 0, nil, err

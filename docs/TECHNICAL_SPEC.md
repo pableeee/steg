@@ -213,9 +213,10 @@ fixed by the public prefix, so it is known before `orderKey` exists.
 **Files:** `cursors/order.go` (`PixelGroups`, `ShuffleGroup`), `steg/layers.go`
 (`encodeGrouped`), `steg/decode.go` (`decode`). Design: ADR-002.
 
-The order above, with the secret suffix, is the **full layout**. The default
-encoder (`Encode`, `EncodeParallel`, `EncodeLayers`) uses the **grouped
-layout** instead. Its public prefix and salt are identical; what follows the
+The order above, with the secret suffix, is the **full layout**, the default
+(`Encode`, `EncodeParallel`). The deniable encoders (`EncodeDeniable`,
+`EncodeDeniableParallel`, `EncodeLayers`; CLI `--deniable`, `--decoy-input`)
+use the **grouped layout** instead. Its public prefix and salt are identical; what follows the
 salt differs:
 
 ```
@@ -244,10 +245,17 @@ Padding (section 8) uses the group capacity
 capGroup = max(0, ⌊⌊r/2⌋ × bpp / 8⌋ − 40)          // 4 length + 4 real length + 32 tag
 ```
 
-(the smaller group, for both groups). Encode picks a group with a fair coin
-for a single payload; with two layers, the decoy takes a fair-coin group and
-the hidden layer the other. Both layers use the same salt and derive their
+(the smaller group, for both groups). The encoder picks a group with a fair
+coin for a single payload; with two layers, the decoy takes a fair-coin group
+and the hidden layer the other. Both layers use the same salt and derive their
 keys (section 5) from it with their own passwords.
+
+Both groups always carry streams of the same length. With a single payload the
+other group gets chaff: a random block of the payload's block length, written
+as a container under keys from `crypto/rand`, which no password decodes. With
+two layers the hidden block is padded to the decoy's block length, and the
+decoy's bucket must be at least the hidden payload's. Chaff is not part of the
+format: a decoder never reads it.
 
 Decode reads the salt, derives the keys once, and tries `G0`, `G1` (each with
 `maxPadded = capGroup + 4`), then the full layout of the rest of this
@@ -417,7 +425,7 @@ tag     = HMAC-SHA256(authKey, payload)[0:16]
 Public keys are the 32-byte X25519 encodings, converted from `ssh-ed25519`
 keys: private scalar = clamp(SHA-512(seed)[0:32]); public u = (1 + y) / (1 − y)
 mod 2^255 − 19, from the Edwards y coordinate. The encoder requires
-`R + 16 ≤ cap` of the layout in use (`AuthCapacityBytes` grouped, `FullAuthCapacityBytes` full; with a decoy only the hidden layer is tagged). A verifier recomputes the tag for each
+`R + 16 ≤ cap` of the layout in use (`AuthCapacityBytes` full, `DeniableAuthCapacityBytes` grouped; with a decoy only the hidden layer is tagged). A verifier recomputes the tag for each
 candidate sender and compares the 16 bytes after the payload in constant
 time; a block with fewer than 16 bytes after the payload carries no tag. This
 is not part of the format: the bytes are padding to every other decoder.

@@ -23,13 +23,13 @@ func testPayload() []byte {
 	return p
 }
 
-// TestParallelRoundTrip verifies EncodeParallel → DecodeParallel round-trip.
+// TestParallelRoundTrip verifies EncodeDeniableParallel → DecodeParallel round-trip.
 func TestParallelRoundTrip(t *testing.T) {
 	pass := []byte("testpass")
 	payload := []byte("parallel round-trip test payload")
 	m := image.NewRGBA(image.Rect(0, 0, 500, 500))
 
-	err := steg.EncodeParallel(m, pass, bytes.NewReader(payload), 1, 3)
+	err := steg.EncodeDeniableParallel(m, pass, bytes.NewReader(payload), 1, 3)
 	require.NoError(t, err)
 
 	got, err := steg.DecodeParallel(m, pass, 1, 3)
@@ -37,13 +37,13 @@ func TestParallelRoundTrip(t *testing.T) {
 	require.Equal(t, payload, got)
 }
 
-// TestParallelSequentialInterop verifies EncodeParallel → Decode (sequential) works.
+// TestParallelSequentialInterop verifies EncodeDeniableParallel → Decode (sequential) works.
 func TestParallelSequentialInterop(t *testing.T) {
 	pass := []byte("interoppass")
 	payload := []byte("cross-mode interop test payload")
 	m := image.NewRGBA(image.Rect(0, 0, 500, 500))
 
-	err := steg.EncodeParallel(m, pass, bytes.NewReader(payload), 1, 3)
+	err := steg.EncodeDeniableParallel(m, pass, bytes.NewReader(payload), 1, 3)
 	require.NoError(t, err)
 
 	got, err := steg.Decode(m, pass, 1, 3)
@@ -51,13 +51,13 @@ func TestParallelSequentialInterop(t *testing.T) {
 	require.Equal(t, payload, got)
 }
 
-// TestSequentialParallelInterop verifies Encode (sequential) → DecodeParallel works.
+// TestSequentialParallelInterop verifies EncodeDeniable (sequential) → DecodeParallel works.
 func TestSequentialParallelInterop(t *testing.T) {
 	pass := []byte("seqparpass")
 	payload := []byte("sequential encode, parallel decode")
 	m := image.NewRGBA(image.Rect(0, 0, 500, 500))
 
-	err := steg.Encode(m, pass, bytes.NewReader(payload), 1, 3)
+	err := steg.EncodeDeniable(m, pass, bytes.NewReader(payload), 1, 3)
 	require.NoError(t, err)
 
 	got, err := steg.DecodeParallel(m, pass, 1, 3)
@@ -65,7 +65,7 @@ func TestSequentialParallelInterop(t *testing.T) {
 	require.Equal(t, payload, got)
 }
 
-// BenchmarkEncodeSequential benchmarks the sequential Encode function.
+// BenchmarkEncodeSequential benchmarks the sequential EncodeDeniable function.
 // Run with: go test ./steg/ -bench=BenchmarkEncode -benchtime=5s
 func BenchmarkEncodeSequential(b *testing.B) {
 	pass := []byte("benchpass")
@@ -73,20 +73,20 @@ func BenchmarkEncodeSequential(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		m := newTestImage()
-		if err := steg.Encode(m, pass, bytes.NewReader(payload), 1, 3); err != nil {
+		if err := steg.EncodeDeniable(m, pass, bytes.NewReader(payload), 1, 3); err != nil {
 			b.Fatal(err)
 		}
 	}
 }
 
-// BenchmarkEncodeParallel benchmarks the parallel EncodeParallel function.
+// BenchmarkEncodeParallel benchmarks the parallel EncodeDeniableParallel function.
 func BenchmarkEncodeParallel(b *testing.B) {
 	pass := []byte("benchpass")
 	payload := testPayload()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		m := newTestImage()
-		if err := steg.EncodeParallel(m, pass, bytes.NewReader(payload), 1, 3); err != nil {
+		if err := steg.EncodeDeniableParallel(m, pass, bytes.NewReader(payload), 1, 3); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -97,7 +97,7 @@ func BenchmarkDecodeSequential(b *testing.B) {
 	pass := []byte("benchpass")
 	payload := testPayload()
 	m := newTestImage()
-	if err := steg.Encode(m, pass, bytes.NewReader(payload), 1, 3); err != nil {
+	if err := steg.EncodeDeniable(m, pass, bytes.NewReader(payload), 1, 3); err != nil {
 		b.Fatal(err)
 	}
 	b.ResetTimer()
@@ -113,7 +113,7 @@ func BenchmarkDecodeParallel(b *testing.B) {
 	pass := []byte("benchpass")
 	payload := testPayload()
 	m := newTestImage()
-	if err := steg.EncodeParallel(m, pass, bytes.NewReader(payload), 1, 3); err != nil {
+	if err := steg.EncodeDeniableParallel(m, pass, bytes.NewReader(payload), 1, 3); err != nil {
 		b.Fatal(err)
 	}
 	b.ResetTimer()
@@ -125,7 +125,7 @@ func BenchmarkDecodeParallel(b *testing.B) {
 }
 
 // sizeCases drives the cross-size benchmarks below, which compare the grouped
-// (default) and full layouts. Full capacity = w*h*3 bits / 8 bytes minus 56
+// and full (default) layouts. Full capacity = w*h*3 bits / 8 bytes minus 56
 // bytes of framing; a grouped payload gets one half of the carrier, so the
 // grouped payload is half the full one, filling about the same fraction of
 // what its layout can hold:
@@ -156,14 +156,16 @@ var layouts = []struct {
 	par  encodeFn
 }{
 	{"grouped", func(full int) int { return full / 2 },
+		func(m *image.RGBA, pass, p []byte) error {
+			return steg.EncodeDeniable(m, pass, bytes.NewReader(p), 1, 3)
+		},
+		func(m *image.RGBA, pass, p []byte) error {
+			return steg.EncodeDeniableParallel(m, pass, bytes.NewReader(p), 1, 3)
+		}},
+	{"full", func(full int) int { return full },
 		func(m *image.RGBA, pass, p []byte) error { return steg.Encode(m, pass, bytes.NewReader(p), 1, 3) },
 		func(m *image.RGBA, pass, p []byte) error {
 			return steg.EncodeParallel(m, pass, bytes.NewReader(p), 1, 3)
-		}},
-	{"full", func(full int) int { return full },
-		func(m *image.RGBA, pass, p []byte) error { return steg.EncodeFull(m, pass, bytes.NewReader(p), 1, 3) },
-		func(m *image.RGBA, pass, p []byte) error {
-			return steg.EncodeFullParallel(m, pass, bytes.NewReader(p), 1, 3)
 		}},
 }
 

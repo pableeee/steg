@@ -111,7 +111,7 @@ Package `steg` works with `crypto/ecdh` X25519 keys and knows nothing about
 SSH:
 
 - `EncodeAuth` / `EncodeAuthParallel(m, pass, r, bpc, ch, SenderAuth{Sender, Recipient})`
-  (grouped layout), `EncodeFullAuth` / `EncodeFullAuthParallel` (full layout),
+  (full layout), `EncodeDeniableAuth` / `EncodeDeniableAuthParallel` (grouped layout),
   `EncodeLayersAuth` / `EncodeLayersAuthParallel(m, decoy, hidden, …)` (tag on
   the hidden layer only).
 - `DecodeAuth` / `DecodeAuthParallel(m, pass, bpc, ch, v Verifier) (payload, index, error)`:

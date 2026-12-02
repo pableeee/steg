@@ -17,8 +17,8 @@ import (
 const (
 	methodReplacement = "replacement" // simulated LSB replacement
 	methodMatching    = "matching"    // simulated LSB matching (±1)
-	methodTool        = "tool"        // the real steg.EncodeFull, 1 channel × 1 bit
-	methodGrouped     = "grouped"     // the real steg.Encode (grouped layout), 1 channel × 1 bit
+	methodTool        = "tool"        // the real steg.Encode, 1 channel × 1 bit
+	methodGrouped     = "grouped"     // the real steg.EncodeDeniable (grouped layout), 1 channel × 1 bit
 	methodLayers      = "layers"      // -layers mode: decoy only vs decoy + hidden (grouped layout)
 )
 
@@ -133,11 +133,11 @@ var toolPassword = []byte("stegbench-fixed-password")
 // Framing written by the encoder around the padded block: 16-byte salt,
 // 4-byte container length, 32-byte HMAC tag. The padded block itself already
 // contains the 4-byte real-length prefix. Together with that prefix these
-// make up steg.FullOverhead (full layout).
+// make up steg.Overhead (full layout).
 const toolFraming = 16 + 4 + 32
 
 // toolPlan is how the tool method embeds into a w × h plane for a requested
-// rate: the payload length to pass to steg.EncodeFull and the bits per pixel the
+// rate: the payload length to pass to steg.Encode and the bits per pixel the
 // encoder then writes.
 type toolPlan struct {
 	payloadLen int
@@ -147,12 +147,12 @@ type toolPlan struct {
 
 // planTool picks the payload size whose padded block gives the embedding rate
 // closest to rate. Bounded padding makes the block a power-of-two bucket of
-// at least steg.MinPaddedBlock bytes, or the whole capacity (FullCapacityBytes + 4) when the
+// at least steg.MinPaddedBlock bytes, or the whole capacity (CapacityBytes + 4) when the
 // bucket would not fit; so only those block sizes are reachable, and the
 // payload chosen for a bucket B is B − 4 bytes, for the full capacity
-// FullCapacityBytes. Ties go to the smaller block.
+// CapacityBytes. Ties go to the smaller block.
 func planTool(w, h int, rate float64) (toolPlan, error) {
-	capacity := steg.FullCapacityForDims(w, h, 1, 1)
+	capacity := steg.CapacityForDims(w, h, 1, 1)
 	if capacity <= 0 {
 		return toolPlan{}, fmt.Errorf("image %dx%d too small for the tool method", w, h)
 	}
@@ -177,7 +177,7 @@ func planTool(w, h int, rate float64) (toolPlan, error) {
 }
 
 // embedTool runs the real encoder: the plane goes into R, G and B of an RGBA
-// image (alpha 255), steg.EncodeFull hides a random payload of plan.payloadLen
+// image (alpha 255), steg.Encode hides a random payload of plan.payloadLen
 // bytes with 1 channel (R) × 1 bit, and the R plane is copied to dst. Only R
 // is written by the encoder, so G and B are irrelevant to the result. The
 // payload comes from rng; the salt and the ±1 directions come from
@@ -194,7 +194,7 @@ func embedTool(dst, cover []uint8, w, h int, plan toolPlan, rng *rand.Rand) (cha
 	for i := range payload {
 		payload[i] = byte(rng.Uint32())
 	}
-	if err := steg.EncodeFull(img, toolPassword, bytes.NewReader(payload), 1, 1); err != nil {
+	if err := steg.Encode(img, toolPassword, bytes.NewReader(payload), 1, 1); err != nil {
 		return 0, err
 	}
 	for i := range dst {
@@ -211,7 +211,7 @@ func embedTool(dst, cover []uint8, w, h int, plan toolPlan, rng *rand.Rand) (cha
 var hiddenPassword = []byte("stegbench-hidden-password")
 
 // hiddenMax in config.hidden stands for the largest hidden payload a group
-// holds (steg.CapacityForDims).
+// holds (steg.DeniableCapacityForDims).
 const hiddenMax = -1
 
 // decoyMatch in config.decoy makes each row's decoy as large as its hidden
@@ -247,7 +247,7 @@ func groupBlock(payloadLen, capacity int) int {
 // length, the block (which holds the real-length prefix) and the tag, so its
 // size is steg.LayerOverhead - 4 + block; it has no salt of its own.
 func planLayers(w, h, hidden, decoy int) (layersPlan, error) {
-	capacity := steg.CapacityForDims(w, h, 1, 1)
+	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)
 	if capacity <= 0 {
 		return layersPlan{}, fmt.Errorf("image %dx%d too small for -layers", w, h)
 	}
@@ -279,7 +279,7 @@ func planLayers(w, h, hidden, decoy int) (layersPlan, error) {
 }
 
 // groupedPlan is how the grouped method embeds into a w × h plane for a
-// requested rate: the payload length to pass to steg.Encode and the bits per
+// requested rate: the payload length to pass to steg.EncodeDeniable and the bits per
 // pixel its own stream writes (salt included, any chaff not).
 type groupedPlan struct {
 	payloadLen int
@@ -290,7 +290,7 @@ type groupedPlan struct {
 // planGrouped is planTool for the grouped layout: the payload whose padded
 // block in a group gives the rate closest to rate, ties to the smaller block.
 func planGrouped(w, h int, rate float64) (groupedPlan, error) {
-	capacity := steg.CapacityForDims(w, h, 1, 1)
+	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)
 	if capacity <= 0 {
 		return groupedPlan{}, fmt.Errorf("image %dx%d too small for the grouped method", w, h)
 	}
@@ -311,12 +311,12 @@ func planGrouped(w, h int, rate float64) (groupedPlan, error) {
 	return best, nil
 }
 
-// embedGrouped runs the real default encoder, steg.Encode (grouped layout, 1
+// embedGrouped runs the real steg.EncodeDeniable (grouped layout, 1
 // channel × 1 bit), with a random plan.payloadLen-byte payload, as embedTool
-// does for steg.EncodeFull.
+// does for steg.Encode.
 func embedGrouped(dst, cover []uint8, w, h int, plan groupedPlan, rng *rand.Rand) (changed int, err error) {
 	img := planeImage(cover, w, h)
-	if err := steg.Encode(img, toolPassword, bytes.NewReader(randomBytes(plan.payloadLen, rng)), 1, 1); err != nil {
+	if err := steg.EncodeDeniable(img, toolPassword, bytes.NewReader(randomBytes(plan.payloadLen, rng)), 1, 1); err != nil {
 		return 0, err
 	}
 	return copyRed(dst, cover, img), nil
@@ -356,11 +356,11 @@ func randomBytes(n int, rng *rand.Rand) []byte {
 }
 
 // embedDecoy is the -layers mode's negative class: the real grouped encoder
-// (steg.Encode, 1 channel × 1 bit) hides a random decoyLen-byte payload in one
+// (steg.EncodeDeniable, 1 channel × 1 bit) hides a random decoyLen-byte payload in one
 // group, chosen at random by the encoder, and nothing else.
 func embedDecoy(dst, cover []uint8, w, h, decoyLen int, rng *rand.Rand) (changed int, err error) {
 	img := planeImage(cover, w, h)
-	if err := steg.Encode(img, toolPassword, bytes.NewReader(randomBytes(decoyLen, rng)), 1, 1); err != nil {
+	if err := steg.EncodeDeniable(img, toolPassword, bytes.NewReader(randomBytes(decoyLen, rng)), 1, 1); err != nil {
 		return 0, err
 	}
 	return copyRed(dst, cover, img), nil

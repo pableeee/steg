@@ -1,8 +1,9 @@
 # ADR-002: Deniable layers
 
 Status: accepted and implemented. Grouped layout (disjoint pixel groups, fixed
-50-50 split) is the default for every encode; `--full` keeps the whole-carrier
-layout; exactly two layers (decoy and hidden).
+50-50 split), opt-in with `--deniable` and implied by `--decoy-input`; the
+whole-carrier (full) layout stays the default; exactly two layers (decoy and
+hidden).
 
 ## Goal
 
@@ -34,8 +35,10 @@ Three things must not leak on top of that:
 - Layout: the layout a decoy is found in must be the layout any image is found
   in. If only layered images used the grouped layout, a decoy found in a group
   would itself be the evidence: "you used decoy mode, give me the other
-  password". This is why the grouped layout is the default for single payloads
-  too, and why a VeraCrypt outer volume always has room for a hidden one.
+  password". This is why single payloads can be written in the grouped layout
+  too (`--deniable`), and why a VeraCrypt outer volume always has room for a
+  hidden one. The layout is opt-in, so this holds only among images written
+  with it (see design decision 5).
 - Encoder choices: anything the encoder decides (which group, retries) must
   depend only on values the adversary cannot compute, or be uniformly random
   in both cases.
@@ -108,11 +111,24 @@ Make collisions impossible instead of unlikely.
    that leaves the decoy's group small would announce a large other layer. A
    fixed split says nothing. Both groups are given the capacity of the smaller
    one, so a payload fits whichever group it lands in.
-5. **Grouped is the default for every encode**, including a single payload,
-   for the layout argument in the threat model. `--full` keeps the whole-carrier
-   layout for payloads that need the capacity; such images offer no
-   deniability, which is honest: a payload that fills the carrier leaves no
-   room for another.
+5. **Grouped is opt-in.** `--deniable` writes a single payload in the grouped
+   layout, and `--decoy-input` implies it; without either, `encode` uses the
+   full layout, as before this ADR (library: `EncodeDeniable` / `EncodeLayers`
+   against `Encode`). Full-layout images offer no deniability.
+
+   The first version of this ADR made grouped the default for every encode,
+   which is what the layout argument in the threat model asks for. It was
+   reversed once chaff was measured: every single-payload image would pay
+   half the capacity and twice the changed pixels (below) for a property most
+   encodes do not need.
+
+   What the reversal gives up: whoever decodes a decoy learns that the image
+   is in the grouped layout, and that the owner asked for it. The image still
+   does not show whether that was `--deniable` (payload plus chaff) or
+   `--decoy-input` (decoy plus hidden), so "is there a second layer?" stays
+   unanswered, but "why did you choose the deniable layout?" can now be asked.
+   The anonymity set is the images written with `--deniable`, not all images.
+   A user who wants the original property uses `--deniable` for every image.
 6. **Random group assignment.** A single payload goes to a group chosen by a
    fair coin. With two layers, the decoy also goes to a random group and the
    hidden layer to the other. A fixed assignment (decoy always in group 0)
@@ -129,10 +145,10 @@ Make collisions impossible instead of unlikely.
 
 ### What it costs
 
-- **Format break.** Default images do not decode with builds from before this
-  change, which only know the full layout. `--full` writes images they read.
-- **Half the capacity by default.** `encode` suggests `--full` when a payload
-  is too large for a group but fits the carrier.
+- **Grouped images need this build.** Builds from before this change only
+  know the full layout. Default images are unchanged and decode with both.
+- **Half the capacity in the grouped layout.** With `--deniable`, `encode`
+  says so when a payload is too large for a group but fits the carrier.
 - **The partition is public.** An analyst can run steganalysis per group: in a
   single-payload image one group is untouched, in a layered one both are
   modified. With the decoy password the analyst also knows which pixels the
@@ -145,7 +161,7 @@ Make collisions impossible instead of unlikely.
 `stegbench -layers` asks the deniability question directly. Both classes go
 through the real grouped encoder on 1 channel × 1 bit, BOSSbase 1.01 (all
 10,000 images, 512×512, 5 splits). The negative class is a 40-byte decoy
-alone (`steg.Encode`). The positive class is the same decoy size plus a
+alone (`steg.EncodeDeniable`). The positive class is the same decoy size plus a
 hidden payload (`steg.EncodeLayers`). The detector is the whole-image SPAM +
 FLD ensemble. For comparison, the simulated lone LSB-matching payload at the
 hidden layer's rate, cover vs stego, on the same images:
@@ -237,7 +253,7 @@ carry streams of the same length:
   (`CheckLayers`; the CLI checks before prompting and names the smallest decoy
   that would do).
 
-No format change: decoders are untouched. `--full` writes no chaff.
+No format change: decoders are untouched. The full layout writes no chaff.
 
 ### Measured
 
@@ -273,7 +289,8 @@ the full layout, unchanged):
 
 A grouped payload now changes twice the pixels and is detected like a lone
 payload of twice the rate: deniability costs a factor of 2 in embedding rate.
-`--full` avoids the cost and gives up deniability.
+The full layout does not pay it and offers no deniability, which is why
+grouped is opt-in (design decision 5).
 
 The tables of the two sections above were measured before chaff, with a
 40-byte decoy, a combination the encoder now rejects for larger hidden

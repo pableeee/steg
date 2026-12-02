@@ -17,8 +17,8 @@ func TestEncodeRoundTrip(t *testing.T) {
 	// Create a sufficiently large image
 	m := image.NewRGBA(image.Rect(0, 0, 100, 50))
 
-	// Encode the payload
-	err := steg.Encode(m, pass, bytes.NewReader(payload), 1, 3)
+	// EncodeDeniable the payload
+	err := steg.EncodeDeniable(m, pass, bytes.NewReader(payload), 1, 3)
 	require.NoError(t, err)
 
 	// Decode the payload
@@ -35,6 +35,6 @@ func TestEncodeWithSmallImage(t *testing.T) {
 	m := image.NewRGBA(image.Rect(0, 0, 1, 1))
 
 	// Encoding should fail due to insufficient space
-	err := steg.Encode(m, pass, bytes.NewReader(payload), 1, 3)
+	err := steg.EncodeDeniable(m, pass, bytes.NewReader(payload), 1, 3)
 	assert.Error(t, err)
 }

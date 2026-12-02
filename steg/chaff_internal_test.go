@@ -58,9 +58,9 @@ func TestSinglePayloadWritesChaff(t *testing.T) {
 			t.Run(fmt.Sprintf("%dch_%dbpc_%dB_parallel=%v", cfg.ch, cfg.bpc, cfg.size, parallel), func(t *testing.T) {
 				orig := noisyRGBA(256, 256, int64(cfg.size))
 				m := cloneRGBA(orig)
-				enc := Encode
+				enc := EncodeDeniable
 				if parallel {
-					enc = EncodeParallel
+					enc = EncodeDeniableParallel
 				}
 				payload := patternPayload(cfg.size)
 				require.NoError(t, enc(m, []byte("pw"), bytes.NewReader(payload), cfg.bpc, cfg.ch))
@@ -68,7 +68,7 @@ func TestSinglePayloadWritesChaff(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, payload, got)
 
-				block := paddedSize(cfg.size, CapacityBytes(m, cfg.bpc, cfg.ch))
+				block := paddedSize(cfg.size, DeniableCapacityBytes(m, cfg.bpc, cfg.ch))
 				requireComparable(t, changesPerGroup(t, orig, m, cfg.bpc, cfg.ch), block, cfg.bpc*cfg.ch, "single payload")
 			})
 		}
@@ -94,7 +94,7 @@ func TestLayersEqualStreams(t *testing.T) {
 		order, k, err := prepareSalt(m, 1, 3, &salt, false)
 		require.NoError(t, err)
 		g0, g1 := cursors.PixelGroups(order, k, salt[:])
-		maxGroup := int64(CapacityBytes(m, 1, 3)) + 4
+		maxGroup := int64(DeniableCapacityBytes(m, 1, 3)) + 4
 		var blocks []int
 		for _, l := range []Layer{decoy, hidden} {
 			keys := deriveMainKeys(l.Pass, salt[:])
@@ -110,7 +110,7 @@ func TestLayersEqualStreams(t *testing.T) {
 			}
 			require.True(t, found)
 		}
-		decoyBlock := paddedSize(len(decoy.Payload), CapacityBytes(m, 1, 3))
+		decoyBlock := paddedSize(len(decoy.Payload), DeniableCapacityBytes(m, 1, 3))
 		require.Equal(t, []int{decoyBlock, decoyBlock}, blocks, "the hidden block was not padded to the decoy's")
 		requireComparable(t, changesPerGroup(t, orig, m, 1, 3), decoyBlock, 3, "decoy + hidden")
 	}
@@ -130,7 +130,7 @@ func TestChaffNeverDecodes(t *testing.T) {
 	require.NoError(t, err)
 	s := groupStream(g0, ck)
 	require.NoError(t, writeStream(m, ck, s, block, 1, 3))
-	maxGroup := int64(CapacityBytes(m, 1, 3)) + 4
+	maxGroup := int64(DeniableCapacityBytes(m, 1, 3)) + 4
 	got, err := readStream(m, ck, s, maxGroup, 1, 3)
 	require.NoError(t, err, "chaff does not read back under its own keys")
 	require.Equal(t, block, got)
@@ -140,7 +140,7 @@ func TestChaffNeverDecodes(t *testing.T) {
 	}
 
 	m = noisyRGBA(128, 128, 6)
-	require.NoError(t, Encode(m, []byte("pw"), bytes.NewReader(patternPayload(500)), 1, 3))
+	require.NoError(t, EncodeDeniable(m, []byte("pw"), bytes.NewReader(patternPayload(500)), 1, 3))
 	g, _ := groupOf(t, m, []byte("pw"), 1, 3)
 	require.NotEqual(t, -1, g)
 	for i := 0; i < 8; i++ {
@@ -162,7 +162,7 @@ func TestChaffNeverDecodes(t *testing.T) {
 func TestLayersBucketRule(t *testing.T) {
 	m := noisyRGBA(256, 256, 7)
 	before := bytes.Clone(m.Pix)
-	capacity := CapacityBytes(m, 1, 3)
+	capacity := DeniableCapacityBytes(m, 1, 3)
 	for _, tc := range []struct {
 		decoy, hidden int
 		ok            bool

@@ -15,15 +15,15 @@
 //	replacement  simulated LSB replacement: bit 0 := message bit
 //	matching     simulated LSB matching: ±1 at random when bit 0 differs
 //	             (only up at 0, only down at 255); what steg encode does
-//	tool         the real steg.EncodeFull (full layout) with 1 channel × 1 bit, payload sized so
+//	tool         the real steg.Encode (full layout) with 1 channel × 1 bit, payload sized so
 //	             the padded block gives the rate closest to the requested one
-//	grouped      the real steg.Encode (grouped layout, the default) with 1 channel ×
+//	grouped      the real steg.EncodeDeniable (grouped layout) with 1 channel ×
 //	             1 bit, sized like tool; the rate counts the payload's own stream and
 //	             salt, not what the encoder writes to the other group
 //
 // With -layers the question changes from "is there a payload?" to "is there a
 // second layer?", the one that decides deniability (docs/adr-002). The negative
-// class is no longer the cover but a decoy-only image: steg.Encode (grouped
+// class is no longer the cover but a decoy-only image: steg.EncodeDeniable (grouped
 // layout, 1 channel × 1 bit) with a decoy of -decoy bytes (or max, a whole
 // group, or match, the size of the row's hidden payload), built per row. Each
 // row's positive class is steg.EncodeLayers with the same decoy size plus a
@@ -665,7 +665,7 @@ func printReport(out io.Writer, cfg config, rep *report, ok []*imageOut) {
 		case hiddenMax:
 			decoy = "a decoy filling its group"
 		}
-		fmt.Fprintf(out, "mode:      -layers: negative = steg.Encode with %s (grouped, 1 ch × 1 bit);\n", decoy)
+		fmt.Fprintf(out, "mode:      -layers: negative = steg.EncodeDeniable with %s (grouped, 1 ch × 1 bit);\n", decoy)
 		fmt.Fprintf(out, "           positive = steg.EncodeLayers with the same decoy size + a hidden payload per row\n")
 		fmt.Fprintf(out, "features:  %s (spam: whole plane; group: public partition, no password; decoy: decoy password known)\n",
 			strings.Join(cfg.features, ", "))
@@ -685,7 +685,7 @@ func printReport(out io.Writer, cfg config, rep *report, ok []*imageOut) {
 	if cfg.layers {
 		fmt.Fprintf(out, "note:      the encoder's salt, group choice and ±1 directions come from crypto/rand: rows are NOT reproducible\n")
 	} else if slices.Contains(cfg.methods, methodTool) || slices.Contains(cfg.methods, methodGrouped) {
-		fmt.Fprintf(out, "note:      the tool and grouped methods run steg.EncodeFull / steg.Encode, whose salt and ±1 directions come from crypto/rand: their rows are NOT reproducible\n")
+		fmt.Fprintf(out, "note:      the tool and grouped methods run steg.Encode / steg.EncodeDeniable, whose salt and ±1 directions come from crypto/rand: their rows are NOT reproducible\n")
 	}
 
 	fmt.Fprintf(out, "\nP_E = (P_FA + P_MD)/2 on the test half, mean ± std over splits; 0.5 = detector is guessing.\n")

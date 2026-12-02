@@ -14,8 +14,8 @@ import (
 )
 
 // validateCarrier checks everything about the carrier and the settings that
-// Encode, Decode, EncodeParallel and DecodeParallel need before they touch a
-// pixel: the image type (see Encode) and validateSettings on its dimensions.
+// every encode and decode entry point needs before it touches a pixel: the
+// image type (see Encode) and validateSettings on its dimensions.
 func validateCarrier(m image.Image, bitsPerChannel, channels int) error {
 	if err := cursors.CheckImage(m); err != nil {
 		return fmt.Errorf("steg: %w", err)
@@ -46,8 +46,8 @@ func validateSettings(w, h, bitsPerChannel, channels int) error {
 	}
 	totalBytes := int64(n) * int64(channels*bitsPerChannel) / 8
 	// The container length field covers the 4-byte real-length prefix plus the
-	// capacity: totalBytes - FullOverhead + 4.
-	if totalBytes-FullOverhead+4 > math.MaxUint32 || totalBytes > math.MaxInt {
+	// capacity: totalBytes - Overhead + 4.
+	if totalBytes-Overhead+4 > math.MaxUint32 || totalBytes > math.MaxInt {
 		return fmt.Errorf("steg: image %dx%d at %d channel(s) × %d bit(s) holds %d bytes, "+
 			"more than the format's 4 GiB limit; use fewer channels or bits per channel",
 			w, h, channels, bitsPerChannel, totalBytes)
@@ -265,36 +265,29 @@ func groupStream(group []uint32, keys mainKeys) stream {
 	return stream{order: cursors.ShuffleGroup(group, keys.orderKey), start: 0}
 }
 
-// FullOverhead is the number of bytes an image in the full layout spends on
+// Overhead is the number of bytes an image in the full layout spends on
 // framing: 16 (plaintext salt) + 4 (container length) + 4 (embedded
 // real-length prefix) + 32 (HMAC-SHA256 tag).
-const FullOverhead = 56
+const Overhead = 56
 
 // LayerOverhead is the number of bytes each layer of the grouped layout spends
 // on framing inside its group: 4 (container length) + 4 (real-length prefix)
 // + 32 (HMAC-SHA256 tag). The salt sits outside the groups and is shared.
 const LayerOverhead = 40
 
-// CapacityBytes returns the maximum real payload size, in bytes, of one layer
-// of the grouped layout, the default one (Encode, EncodeParallel,
+// DeniableCapacityBytes returns the maximum real payload size, in bytes, of
+// one layer of the grouped layout (EncodeDeniable, EncodeDeniableParallel,
 // EncodeLayers): the pixels after the salt are split in two groups and a layer
-// owns one of them. It is a little under half of FullCapacityBytes. It returns
-// 0 for images too small to hold the framing and for settings or dimensions
-// Encode rejects (bitsPerChannel outside 1..8, channels outside 1..3, too many
-// pixels). It looks only at m's bounds, not its type.
-//
-// CapacityBytes, CapacityForDims, FullCapacityBytes and FullCapacityForDims
-// are the single source of truth for capacity; callers must not reimplement
-// the arithmetic, or they will drift from the encoder and produce payloads it
-// rejects.
-func CapacityBytes(m image.Image, bitsPerChannel, channels int) int {
+// owns one of them. It is a little under half of CapacityBytes. Zero cases as
+// for CapacityBytes.
+func DeniableCapacityBytes(m image.Image, bitsPerChannel, channels int) int {
 	b := m.Bounds()
-	return CapacityForDims(b.Dx(), b.Dy(), bitsPerChannel, channels)
+	return DeniableCapacityForDims(b.Dx(), b.Dy(), bitsPerChannel, channels)
 }
 
-// CapacityForDims is CapacityBytes for an image whose dimensions are known but
-// which has not been decoded yet.
-func CapacityForDims(w, h, bitsPerChannel, channels int) int {
+// DeniableCapacityForDims is DeniableCapacityBytes for an image whose
+// dimensions are known but which has not been decoded yet.
+func DeniableCapacityForDims(w, h, bitsPerChannel, channels int) int {
 	if validateSettings(w, h, bitsPerChannel, channels) != nil {
 		return 0
 	}
@@ -312,26 +305,34 @@ func CapacityForDims(w, h, bitsPerChannel, channels int) int {
 	return total - LayerOverhead
 }
 
-// FullCapacityBytes returns the maximum real payload size, in bytes, of the
-// full layout (EncodeFull, EncodeFullParallel), which spends the whole carrier
-// on one payload. Zero cases as for CapacityBytes.
-func FullCapacityBytes(m image.Image, bitsPerChannel, channels int) int {
+// CapacityBytes returns the maximum real payload size, in bytes, of the full
+// layout, the default one (Encode, EncodeParallel), which spends the whole
+// carrier on one payload. It returns 0 for images too small to hold the
+// framing and for settings or dimensions Encode rejects (bitsPerChannel
+// outside 1..8, channels outside 1..3, too many pixels). It looks only at m's
+// bounds, not its type.
+//
+// CapacityBytes, CapacityForDims, DeniableCapacityBytes and
+// DeniableCapacityForDims are the single source of truth for capacity; callers
+// must not reimplement the arithmetic, or they will drift from the encoder and
+// produce payloads it rejects.
+func CapacityBytes(m image.Image, bitsPerChannel, channels int) int {
 	b := m.Bounds()
-	return FullCapacityForDims(b.Dx(), b.Dy(), bitsPerChannel, channels)
+	return CapacityForDims(b.Dx(), b.Dy(), bitsPerChannel, channels)
 }
 
-// FullCapacityForDims is FullCapacityBytes for an image whose dimensions are
+// CapacityForDims is CapacityBytes for an image whose dimensions are
 // known but which has not been decoded yet.
-func FullCapacityForDims(w, h, bitsPerChannel, channels int) int {
+func CapacityForDims(w, h, bitsPerChannel, channels int) int {
 	if validateSettings(w, h, bitsPerChannel, channels) != nil {
 		return 0
 	}
 	// validateSettings guarantees this fits an int.
 	total := int(int64(w) * int64(h) * int64(channels*bitsPerChannel) / 8)
-	if total <= FullOverhead {
+	if total <= Overhead {
 		return 0
 	}
-	return total - FullOverhead
+	return total - Overhead
 }
 
 // MinPaddedBlock is the smallest padded block the encoder writes when the
@@ -350,7 +351,7 @@ const MinPaddedBlock = 64
 // paddedSize returns the length of the padded block (the 4-byte real-length
 // prefix, the payload and the random padding) that the encoder writes for a
 // realLen-byte payload into a carrier or group of the given capacity
-// (CapacityBytes or FullCapacityBytes).
+// (DeniableCapacityBytes or CapacityBytes).
 //
 // The block is rounded up to a power-of-two bucket of at least MinPaddedBlock
 // bytes: max(MinPaddedBlock, nextPowerOfTwo(4 + realLen)). If that bucket does
@@ -379,8 +380,8 @@ func paddedSize(realLen, capacity int) int {
 
 // buildPaddedPayload prepends a 4-byte LE real-length prefix and appends random
 // padding up to paddedSize bytes, so the payload size is hidden within its
-// power-of-two bucket. capacity is the layout's CapacityBytes or
-// FullCapacityBytes. The returned slice is passed directly to
+// power-of-two bucket. capacity is the layout's DeniableCapacityBytes or
+// CapacityBytes. The returned slice is passed directly to
 // container.WritePayload.
 //
 // reserve is the number of padding bytes right after the payload that the

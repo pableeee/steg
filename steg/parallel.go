@@ -81,11 +81,10 @@ func newWorkerStack(m draw.Image, keys mainKeys, order []uint32,
 	return cursors.CursorAdapter(cursors.CipherMiddleware(cur, c)), nil
 }
 
-// EncodeParallel is Encode (grouped layout) with the payload written by a
-// parallel worker pool. The image is the same as Encode would write, so Decode
-// and DecodeParallel both read it. Carrier types and settings are validated as
-// in Encode.
-func EncodeParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
+// EncodeDeniableParallel is EncodeDeniable (grouped layout) with the payload
+// written by a parallel worker pool. The image is the same as EncodeDeniable
+// would write, so Decode and DecodeParallel both read it.
+func EncodeDeniableParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
 	payload, err := io.ReadAll(r)
 	if err != nil {
 		return err
@@ -93,9 +92,11 @@ func EncodeParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, chan
 	return encodeGrouped(m, []Layer{{Pass: pass, Payload: payload}}, bitsPerChannel, channels, true, nil)
 }
 
-// EncodeFullParallel is EncodeFull with the payload written by a parallel
-// worker pool. The on-image layout is identical to EncodeFull.
-func EncodeFullParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
+// EncodeParallel is Encode with the payload written by a parallel worker
+// pool. The on-image layout is identical to Encode, so Decode and
+// DecodeParallel both read it. Carrier types and settings are validated as in
+// Encode.
+func EncodeParallel(m draw.Image, pass []byte, r io.Reader, bitsPerChannel, channels int) error {
 	return encodeFull(m, pass, r, bitsPerChannel, channels, true, nil)
 }
 

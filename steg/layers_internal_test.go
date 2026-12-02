@@ -21,7 +21,7 @@ func groupOf(t *testing.T, m draw.Image, pass []byte, bpc, ch int) (int, []uint3
 	require.NoError(t, err)
 	keys := deriveMainKeys(pass, salt[:])
 	g0, g1 := cursors.PixelGroups(order, k, salt[:])
-	maxGroup := int64(CapacityBytes(m, bpc, ch)) + 4
+	maxGroup := int64(DeniableCapacityBytes(m, bpc, ch)) + 4
 	for i, g := range [][]uint32{g0, g1} {
 		s := groupStream(g, keys)
 		if _, err := readStream(m, keys, s, maxGroup, bpc, ch); err == nil {
@@ -64,7 +64,7 @@ func TestGroupedFootprint(t *testing.T) {
 					require.NotEqual(t, -1, g, "layer not found in either group")
 					groups[g] = true
 					// The hidden block is padded to the decoy's.
-					bucket := paddedSize(len(decoy.Payload), CapacityBytes(m, cfg.bpc, cfg.ch))
+					bucket := paddedSize(len(decoy.Payload), DeniableCapacityBytes(m, cfg.bpc, cfg.ch))
 					touched := ((4+bucket+sha256.Size)*8 + bpp - 1) / bpp
 					for _, idx := range order[:touched] {
 						allowed[idx] = true
@@ -82,7 +82,7 @@ func TestGroupedFootprint(t *testing.T) {
 	}
 }
 
-// TestGroupedSingleLayerGroupIsRandom checks that Encode puts a single payload
+// TestGroupedSingleLayerGroupIsRandom checks that EncodeDeniable puts a single payload
 // in either group, as EncodeLayers does with the decoy: if single payloads
 // always went to one group, a decoy found in the other would betray a second
 // layer. 24 encodes all landing in one group happen with probability 2^-23.
@@ -90,7 +90,7 @@ func TestGroupedSingleLayerGroupIsRandom(t *testing.T) {
 	seen := map[int]int{}
 	for i := 0; i < 24 && len(seen) < 2; i++ {
 		m := noisyRGBA(64, 64, int64(i))
-		require.NoError(t, Encode(m, []byte("pw"), bytes.NewReader([]byte("x")), 1, 3))
+		require.NoError(t, EncodeDeniable(m, []byte("pw"), bytes.NewReader([]byte("x")), 1, 3))
 		g, _ := groupOf(t, m, []byte("pw"), 1, 3)
 		require.NotEqual(t, -1, g)
 		seen[g]++

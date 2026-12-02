@@ -66,7 +66,7 @@ func TestLayerFootprint(t *testing.T) {
 // A full-layout image reports group -1.
 func TestLayerFootprintFull(t *testing.T) {
 	m := noisyImage(32, 32, 8)
-	require.NoError(t, steg.EncodeFull(m, []byte("p"), bytes.NewReader([]byte("x")), 1, 3))
+	require.NoError(t, steg.Encode(m, []byte("p"), bytes.NewReader([]byte("x")), 1, 3))
 	g, px, err := steg.LayerFootprint(m, []byte("p"), 1, 3)
 	require.NoError(t, err)
 	assert.Equal(t, -1, g)

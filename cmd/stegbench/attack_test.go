@@ -23,54 +23,61 @@ func TestDecoyFeaturesSeeHiddenLayer(t *testing.T) {
 			cover[y*w+x] = uint8(80 + x/3 + y/5 + rng.IntN(2))
 		}
 	}
-	single := make([]uint8, w*h)
-	if _, err := embedDecoy(single, cover, w, h, size, rng); err != nil {
-		t.Fatal(err)
-	}
-	m := planeImage(single, w, h)
-	g0, g1, err := steg.PublicGroups(m, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoyGroup, _, err := steg.LayerFootprint(m, toolPassword, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other := g1
-	if decoyGroup == 1 {
-		other = g0
-	}
-	for _, p := range other {
-		single[p] = cover[p]
-	}
-
-	plan, err := planLayers(w, h, size, decoyMatch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	layered := make([]uint8, w*h)
-	if _, err := embedLayers(layered, cover, w, h, plan, rng); err != nil {
-		t.Fatal(err)
-	}
-	zeroDiff := func(pix []uint8, kind string) float64 {
-		f, err := extractFeatures(kind, pix, w, h)
+	// One encode is too noisy to assert on (the salt, the group choice and the
+	// ±1 directions come from crypto/rand, and the gap ranges from 0.02 to
+	// 0.10 around a mean of 0.06), so the test averages over several.
+	const trials = 8
+	var sumSingle, sumLayered float64
+	for range trials {
+		single := make([]uint8, w*h)
+		if _, err := embedDecoy(single, cover, w, h, size, rng); err != nil {
+			t.Fatal(err)
+		}
+		m := planeImage(single, w, h)
+		g0, g1, err := steg.PublicGroups(m, 1, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(f) != featureDim(kind) {
-			t.Fatalf("%s: %d features, want %d", kind, len(f), featureDim(kind))
+		decoyGroup, _, err := steg.LayerFootprint(m, toolPassword, 1, 1)
+		if err != nil {
+			t.Fatal(err)
 		}
-		// The first half is f(other) − f(reference).
-		return analysis.ResidualZeroShare(f[:analysis.ResidualDim])
+		other := g1
+		if decoyGroup == 1 {
+			other = g0
+		}
+		for _, p := range other {
+			single[p] = cover[p]
+		}
+
+		plan, err := planLayers(w, h, size, decoyMatch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		layered := make([]uint8, w*h)
+		if _, err := embedLayers(layered, cover, w, h, plan, rng); err != nil {
+			t.Fatal(err)
+		}
+		zeroDiff := func(pix []uint8, kind string) float64 {
+			f, err := extractFeatures(kind, pix, w, h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(f) != featureDim(kind) {
+				t.Fatalf("%s: %d features, want %d", kind, len(f), featureDim(kind))
+			}
+			// The first half is f(other) − f(reference).
+			return analysis.ResidualZeroShare(f[:analysis.ResidualDim])
+		}
+		// Only the decoy attacker: the group attacker, without a password, uses the
+		// noisier group as the suspect, and with a decoy as large as the hidden
+		// layer (which the encoder now requires) both groups are equally noisy.
+		sumSingle += zeroDiff(single, featDecoy)
+		sumLayered += zeroDiff(layered, featDecoy)
 	}
-	// Only the decoy attacker: the group attacker, without a password, uses the
-	// noisier group as the suspect, and with a decoy as large as the hidden
-	// layer (which the encoder now requires) both groups are equally noisy.
-	for _, kind := range []string{featDecoy} {
-		s, l := zeroDiff(single, kind), zeroDiff(layered, kind)
-		t.Logf("%s: zero-bin difference %.4f clean other group, %.4f with hidden layer", kind, s, l)
-		if !(l < s-0.05) {
-			t.Errorf("%s: hidden layer did not lower the zero bins (%.4f vs %.4f)", kind, l, s)
-		}
+	sm, lm := sumSingle/trials, sumLayered/trials
+	t.Logf("decoy: mean zero-bin difference %.4f clean other group, %.4f with hidden layer", sm, lm)
+	if !(lm < sm-0.03) {
+		t.Errorf("decoy: hidden layer did not lower the zero bins (%.4f vs %.4f)", lm, sm)
 	}
 }

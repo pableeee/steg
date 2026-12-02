@@ -25,27 +25,27 @@ type Layer struct {
 //
 // Each layer owns one of the two disjoint pixel groups of the grouped layout,
 // so the layers never share a pixel. The decoy goes to a group chosen at
-// random and the hidden layer to the other one, exactly as Encode places its
+// random and the hidden layer to the other one, exactly as EncodeDeniable places its
 // single payload, so the decoy's group carries no information.
 //
 // The decoy must be at least as large as the hidden payload, in padding
 // buckets: its padded block (paddedSize) must be at least the hidden
 // payload's (CheckLayers). The hidden payload's block is then padded with
 // random bytes to the decoy's length, so both groups carry streams of the
-// same size, which is also what Encode writes to the second group of a
+// same size, which is also what EncodeDeniable writes to the second group of a
 // single-payload image (chaff). The decoy is never padded beyond its own
 // bucket: whoever holds the decoy password sees its real length and its
 // block, and a block larger than the length's bucket would prove that a
 // hidden layer exists (docs/adr-002-deniable-layers.md).
 //
 // Passwords must be non-empty and distinct. m and the settings follow the same
-// rules as Encode; nothing is written unless every check passes.
+// rules as EncodeDeniable; nothing is written unless every check passes.
 func EncodeLayers(m draw.Image, decoy, hidden Layer, bitsPerChannel, channels int) error {
 	return encodeGrouped(m, []Layer{decoy, hidden}, bitsPerChannel, channels, false, nil)
 }
 
 // EncodeLayersParallel is EncodeLayers with each layer written by the
-// parallel worker pool of EncodeParallel. The image is the same as
+// parallel worker pool of EncodeDeniableParallel. The image is the same as
 // EncodeLayers would write.
 func EncodeLayersParallel(m draw.Image, decoy, hidden Layer, bitsPerChannel, channels int) error {
 	return encodeGrouped(m, []Layer{decoy, hidden}, bitsPerChannel, channels, true, nil)
@@ -61,7 +61,7 @@ func CheckLayers(m image.Image, decoyLen, hiddenLen, bitsPerChannel, channels in
 	if authenticated {
 		reserve = AuthTagSize
 	}
-	capacity := CapacityBytes(m, bitsPerChannel, channels)
+	capacity := DeniableCapacityBytes(m, bitsPerChannel, channels)
 	if capacity <= 0 {
 		return fmt.Errorf("steg: image too small to hold any payload")
 	}
@@ -124,7 +124,7 @@ func encodeGrouped(m draw.Image, layers []Layer, bitsPerChannel, channels int,
 		return err
 	}
 	mainLayer := len(layers) - 1
-	capacity := CapacityBytes(m, bitsPerChannel, channels)
+	capacity := DeniableCapacityBytes(m, bitsPerChannel, channels)
 	padded := make([][]byte, len(layers))
 	for i, l := range layers {
 		reserve := 0
