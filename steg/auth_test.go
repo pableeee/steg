@@ -29,9 +29,11 @@ var authPaths = []struct {
 	enc  encodeAuthFn
 	dec  decodeAuthFn
 }{
-	{"sequential", steg.EncodeDeniableAuth, steg.DecodeAuth},
-	{"parallel", steg.EncodeDeniableAuthParallel, steg.DecodeAuthParallel},
-	{"seq-enc/par-dec", steg.EncodeDeniableAuth, steg.DecodeAuthParallel},
+	{"full/sequential", steg.EncodeAuth, steg.DecodeAuth},
+	{"full/parallel", steg.EncodeAuthParallel, steg.DecodeAuthParallel},
+	{"grouped/sequential", steg.EncodeDeniableAuth, steg.DecodeAuth},
+	{"grouped/parallel", steg.EncodeDeniableAuthParallel, steg.DecodeAuthParallel},
+	{"grouped/seq-enc/par-dec", steg.EncodeDeniableAuth, steg.DecodeAuthParallel},
 }
 
 func TestAuthRoundTrip(t *testing.T) {
@@ -205,8 +207,9 @@ func TestAuthRejectsMissingKeys(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// A low-order recipient key gives an all-zero shared secret. EncodeDeniableAuth must
-// reject it before writing anything, including the salt.
+// A low-order recipient key gives an all-zero shared secret. Every
+// authenticated encoder must reject it before writing anything, including the
+// salt.
 func TestAuthRejectsLowOrderRecipient(t *testing.T) {
 	m := noisyImage(32, 32, 8)
 	before := append([]byte(nil), m.Pix...)
@@ -214,9 +217,11 @@ func TestAuthRejectsLowOrderRecipient(t *testing.T) {
 	require.NoError(t, err)
 	auth := steg.SenderAuth{Sender: x25519Key(t), Recipient: zero}
 	assert.Error(t, auth.Validate())
-	err = steg.EncodeDeniableAuth(m, []byte("pw"), strings.NewReader("x"), 1, 3, auth)
-	assert.Error(t, err)
-	assert.Equal(t, before, m.Pix, "carrier modified by a rejected encode")
+	for _, p := range authPaths {
+		err = p.enc(m, []byte("pw"), strings.NewReader("x"), 1, 3, auth)
+		assert.Error(t, err, p.name)
+		assert.Equal(t, before, m.Pix, "%s: carrier modified by a rejected encode", p.name)
+	}
 }
 
 // A typed-nil *SenderAuth verifier reports "not authenticated" instead of

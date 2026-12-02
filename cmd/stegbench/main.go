@@ -55,6 +55,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -196,6 +197,19 @@ func parseFlags(args []string) (config, error) {
 				return cfg, fmt.Errorf("-decoy %q must be a byte count >= 0, max or match", decoy)
 			}
 			cfg.decoy = v
+			// The encoder rejects a decoy in a smaller padding bucket than the
+			// hidden payload. Catch it here, before Argon2id runs on every
+			// image only to skip them all. Buckets do not depend on the image
+			// unless a block fills a whole group, which planLayers checks.
+			for _, h := range cfg.hidden {
+				if h == hiddenMax {
+					return cfg, fmt.Errorf("-decoy %d cannot cover -hidden max: use -decoy max or match", v)
+				}
+				if db, hb := groupBlock(v, math.MaxInt32), groupBlock(h, math.MaxInt32); db < hb {
+					return cfg, fmt.Errorf("-decoy %d (a %d-byte block) is smaller than -hidden %d (a %d-byte block): "+
+						"the encoder requires the decoy's block to be at least the hidden one's", v, db, h, hb)
+				}
+			}
 		}
 		for _, f := range strings.Split(features, ",") {
 			f = strings.TrimSpace(f)

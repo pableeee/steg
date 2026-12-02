@@ -57,6 +57,10 @@ func EncodeLayersParallel(m draw.Image, decoy, hidden Layer, bitsPerChannel, cha
 // as large as the hidden payload's (see EncodeLayers). The error names the
 // smallest decoy that would do. The encoder runs the same check.
 func CheckLayers(m image.Image, decoyLen, hiddenLen, bitsPerChannel, channels int, authenticated bool) error {
+	b := m.Bounds()
+	if err := validateSettings(b.Dx(), b.Dy(), bitsPerChannel, channels); err != nil {
+		return err
+	}
 	reserve := 0
 	if authenticated {
 		reserve = AuthTagSize

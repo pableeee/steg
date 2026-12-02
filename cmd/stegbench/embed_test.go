@@ -284,7 +284,7 @@ func TestPlanLayersDecoy(t *testing.T) {
 	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)
 	for _, tc := range []struct{ hidden, decoy, want int }{
 		{1020, decoyMatch, 1020}, {hiddenMax, decoyMatch, capacity},
-		{60, hiddenMax, capacity}, {60, 40, 40},
+		{60, hiddenMax, capacity}, {60, 40, 40}, {1000, 600, 600},
 	} {
 		p, err := planLayers(w, h, tc.hidden, tc.decoy)
 		if err != nil || p.decoyLen != tc.want {
@@ -293,6 +293,11 @@ func TestPlanLayersDecoy(t *testing.T) {
 	}
 	if _, err := planLayers(w, h, 60, capacity+1); err == nil {
 		t.Fatal("a decoy larger than a group was accepted")
+	}
+	// A decoy in a smaller bucket than the hidden payload is rejected before
+	// any encode, as steg.EncodeLayers would reject it.
+	if _, err := planLayers(w, h, 1020, 500); err == nil {
+		t.Fatal("a decoy in a smaller bucket than the hidden payload was accepted")
 	}
 }
 

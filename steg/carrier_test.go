@@ -164,6 +164,12 @@ func TestNRGBATransparentRoundTrip(t *testing.T) {
 			name string
 			fn   func(draw.Image, []byte, *bytes.Reader, int, int) error
 		}{
+			{"Encode", func(m draw.Image, p []byte, r *bytes.Reader, b, c int) error {
+				return steg.Encode(m, p, r, b, c)
+			}},
+			{"EncodeParallel", func(m draw.Image, p []byte, r *bytes.Reader, b, c int) error {
+				return steg.EncodeParallel(m, p, r, b, c)
+			}},
 			{"EncodeDeniable", func(m draw.Image, p []byte, r *bytes.Reader, b, c int) error {
 				return steg.EncodeDeniable(m, p, r, b, c)
 			}},
@@ -195,17 +201,19 @@ func TestNRGBATransparentRoundTrip(t *testing.T) {
 }
 
 // TestNRGBASubImageRoundTrip covers an NRGBA sub-image (non-zero origin,
-// stride wider than the sub-image) through the parallel paths.
+// stride wider than the sub-image) through the parallel paths of both singleLayouts.
 func TestNRGBASubImageRoundTrip(t *testing.T) {
-	full := image.NewNRGBA(image.Rect(0, 0, 300, 300))
-	rand.New(rand.NewSource(17)).Read(full.Pix)
-	sub := full.SubImage(image.Rect(37, 81, 290, 260)).(*image.NRGBA)
-	payload := subImagePayload(8000)
-	require.NoError(t, steg.EncodeDeniableParallel(sub, []byte("pw"), bytes.NewReader(payload), 1, 3))
-	for _, dec := range []func(draw.Image, []byte, int, int) ([]byte, error){steg.Decode, steg.DecodeParallel} {
-		got, err := dec(sub, []byte("pw"), 1, 3)
-		require.NoError(t, err)
-		require.Equal(t, payload, got)
+	for _, l := range singleLayouts {
+		full := image.NewNRGBA(image.Rect(0, 0, 300, 300))
+		rand.New(rand.NewSource(17)).Read(full.Pix)
+		sub := full.SubImage(image.Rect(37, 81, 290, 260)).(*image.NRGBA)
+		payload := subImagePayload(8000)
+		require.NoError(t, l.encPar(sub, []byte("pw"), bytes.NewReader(payload), 1, 3), l.name)
+		for _, dec := range []func(draw.Image, []byte, int, int) ([]byte, error){steg.Decode, steg.DecodeParallel} {
+			got, err := dec(sub, []byte("pw"), 1, 3)
+			require.NoError(t, err, l.name)
+			require.Equal(t, payload, got, l.name)
+		}
 	}
 }
 

@@ -399,6 +399,8 @@ func TestParseFlags(t *testing.T) {
 		{"-dir", "x", "-layers", "-hidden", "-5"},
 		{"-dir", "x", "-layers", "-decoy", "-1"},
 		{"-dir", "x", "-layers", "-decoy", "some"},
+		{"-dir", "x", "-layers", "-decoy", "1000"},                     // default -hidden includes 4092 and max
+		{"-dir", "x", "-layers", "-decoy", "200", "-hidden", "60,300"}, // 300 needs a 512-byte block
 		{"-dir", "x", "-layers", "-features", "spam,spam"},
 		{"-dir", "x", "-layers", "-features", "cnn"},
 		{"-dir", "x", "-features", "group"},

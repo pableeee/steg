@@ -148,3 +148,14 @@ func TestGroupedFormatFixture(t *testing.T) {
 		}
 	}
 }
+
+// CheckLayers reports invalid settings as EncodeLayers does, not as a carrier
+// too small to hold a payload.
+func TestCheckLayersInvalidSettings(t *testing.T) {
+	m := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for _, s := range []struct{ bpc, ch int }{{9, 3}, {0, 3}, {1, 4}} {
+		err := steg.CheckLayers(m, 100, 50, s.bpc, s.ch, false)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "too small", "bpc=%d ch=%d", s.bpc, s.ch)
+	}
+}

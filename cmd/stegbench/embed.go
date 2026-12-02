@@ -268,6 +268,9 @@ func planLayers(w, h, hidden, decoy int) (layersPlan, error) {
 		return layersPlan{}, fmt.Errorf("decoy of %d bytes does not fit a group of %dx%d (capacity %d)",
 			decoy, w, h, capacity)
 	}
+	if err := steg.CheckLayers(image.Rect(0, 0, w, h), decoy, hidden, 1, 1, false); err != nil {
+		return layersPlan{}, err
+	}
 	block := groupBlock(hidden, capacity)
 	n := float64(w) * float64(h)
 	return layersPlan{

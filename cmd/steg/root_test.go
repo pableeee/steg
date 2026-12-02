@@ -171,7 +171,7 @@ func TestGrayPNGCarrier(t *testing.T) {
 
 // TestNonOpaqueCarrierRejected covers the original data-loss bug: PNG and BMP
 // store straight alpha, so writing toDrawImage's premultiplied pixels destroys
-// the hidden bits. EncodeDeniable must fail and leave nothing at the output path.
+// the hidden bits. encode must fail and leave nothing at the output path.
 // TIFF would round-trip, but is rejected as well so every format behaves the
 // same (see checkCarrierAlpha).
 func TestNonOpaqueCarrierRejected(t *testing.T) {
@@ -262,7 +262,7 @@ func TestWriteVerifiedCatchesLossyOutput(t *testing.T) {
 			dir := t.TempDir()
 			cimg := toDrawImage(withSemiTransparentRegion(withAlphaZeroPixel(noisyNRGBA(64, 64, 50))))
 			payload := bytes.Repeat([]byte("hidden"), 30)
-			if err := steg.EncodeDeniable(cimg, []byte(testPass), bytes.NewReader(payload), 1, 3); err != nil {
+			if err := steg.Encode(cimg, []byte(testPass), bytes.NewReader(payload), 1, 3); err != nil {
 				t.Fatal(err)
 			}
 			out := filepath.Join(dir, "out"+ext)

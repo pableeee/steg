@@ -381,7 +381,7 @@ func decodeFromFile(path string, pass []byte, bpc, ch int, par bool, v steg.Veri
 
 // createTempSibling creates a new file next to path whose name keeps path's
 // extension, so writeImage/decodeImage pick the same format. The file is
-// created with perm (subject to umask). EncodeDeniable passes 0666, like os.Create, so
+// created with perm (subject to umask). encode passes 0666, like os.Create, so
 // an image's permissions match what a direct write would have produced; decode
 // passes 0600 because the recovered payload is the secret.
 func createTempSibling(path string, perm os.FileMode) (*os.File, error) {

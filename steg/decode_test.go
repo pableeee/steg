@@ -15,7 +15,7 @@ func TestDecodeRoundTrip(t *testing.T) {
 	payload := []byte("another secret")
 
 	m := image.NewRGBA(image.Rect(0, 0, 100, 50))
-	err := steg.EncodeDeniable(m, pass, bytes.NewReader(payload), 1, 3)
+	err := steg.Encode(m, pass, bytes.NewReader(payload), 1, 3)
 	require.NoError(t, err)
 
 	readData, err := steg.Decode(m, pass, 1, 3)
@@ -28,7 +28,7 @@ func TestDecodeWrongPassword(t *testing.T) {
 	payload := []byte("hidden message")
 
 	m := image.NewRGBA(image.Rect(0, 0, 100, 50))
-	err := steg.EncodeDeniable(m, pass, bytes.NewReader(payload), 1, 3)
+	err := steg.Encode(m, pass, bytes.NewReader(payload), 1, 3)
 	require.NoError(t, err)
 
 	// Try decoding with a wrong password
