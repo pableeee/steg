@@ -3,6 +3,8 @@ package steg
 import (
 	"bytes"
 	"image"
+	"image/draw"
+	"io"
 	"math/rand"
 	"testing"
 
@@ -62,18 +64,20 @@ func TestOrderSaltPrefixSharedAcrossEncodes(t *testing.T) {
 // TestOrderWrongPasswordFails checks a wrong password is rejected by both
 // decoders: it reads the right salt but derives a different order and keys.
 func TestOrderWrongPasswordFails(t *testing.T) {
-	m := noisyRGBA(100, 100, 3)
-	require.NoError(t, EncodeParallel(m, []byte("right"), bytes.NewReader([]byte("secret")), 1, 3))
+	for _, enc := range []func(draw.Image, []byte, io.Reader, int, int) error{EncodeParallel, EncodeDeniableParallel} {
+		m := noisyRGBA(100, 100, 3)
+		require.NoError(t, enc(m, []byte("right"), bytes.NewReader([]byte("secret")), 1, 3))
 
-	_, err := Decode(m, []byte("wrong"), 1, 3)
-	require.Error(t, err)
-	_, err = DecodeParallel(m, []byte("wrong"), 1, 3)
-	require.Error(t, err)
+		_, err := Decode(m, []byte("wrong"), 1, 3)
+		require.Error(t, err)
+		_, err = DecodeParallel(m, []byte("wrong"), 1, 3)
+		require.Error(t, err)
 
-	_, err = Decode(m, nil, 1, 3)
-	require.Error(t, err)
-	_, err = DecodeParallel(m, nil, 1, 3)
-	require.Error(t, err)
+		_, err = Decode(m, nil, 1, 3)
+		require.Error(t, err)
+		_, err = DecodeParallel(m, nil, 1, 3)
+		require.Error(t, err)
+	}
 }
 
 // TestCarrierSmallerThanSaltPrefix covers carriers with fewer pixels than the
@@ -104,6 +108,12 @@ func TestCarrierSmallerThanSaltPrefix(t *testing.T) {
 				},
 				func() error {
 					return EncodeParallel(cloneRGBA(tc.img), []byte("pw"), bytes.NewReader([]byte("x")), tc.bpc, tc.ch)
+				},
+				func() error {
+					return EncodeDeniable(cloneRGBA(tc.img), []byte("pw"), bytes.NewReader([]byte("x")), tc.bpc, tc.ch)
+				},
+				func() error {
+					return EncodeDeniableParallel(cloneRGBA(tc.img), []byte("pw"), bytes.NewReader([]byte("x")), tc.bpc, tc.ch)
 				},
 			} {
 				require.ErrorContains(t, enc(), "image too small")

@@ -248,7 +248,7 @@ func TestBoundedPaddingWrongPassword(t *testing.T) {
 
 // encodeFullFill writes payload the way the encoder did before bounded
 // padding: the padded block always covers the whole capacity, whatever the
-// payload size. It shares every step with Encode except the block length.
+// payload size. It shares every step with EncodeDeniable except the block length.
 func encodeFullFill(t *testing.T, m draw.Image, pass, payload []byte, bpc, ch int) {
 	t.Helper()
 	capacity := CapacityBytes(m, bpc, ch)

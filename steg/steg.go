@@ -14,8 +14,8 @@ import (
 )
 
 // validateCarrier checks everything about the carrier and the settings that
-// Encode, Decode, EncodeParallel and DecodeParallel need before they touch a
-// pixel: the image type (see Encode) and validateSettings on its dimensions.
+// every encode and decode entry point needs before it touches a pixel: the
+// image type (see Encode) and validateSettings on its dimensions.
 func validateCarrier(m image.Image, bitsPerChannel, channels int) error {
 	if err := cursors.CheckImage(m); err != nil {
 		return fmt.Errorf("steg: %w", err)
@@ -124,6 +124,7 @@ func deriveMainKeys(pass, salt []byte) mainKeys {
 		nonce:  binary.BigEndian.Uint32(derived[48:52]),
 	}
 	copy(k.orderKey[:], derived[52:84])
+	copy(k.salt[:], salt)
 	return k
 }
 
@@ -147,26 +148,84 @@ func prepareDecode(m draw.Image, pass []byte, bitsPerChannel, channels int) (mai
 }
 
 // prepareOrder computes the public prefix of the order, writes salt to it (or
-// reads salt from it) through a raw, unencrypted cursor, runs Argon2id on the
-// salt, and finishes the order with the derived orderKey. The caller must have
-// run validateCarrier.
+// reads salt from it), runs Argon2id on the salt, and finishes the order with
+// the derived orderKey: the full layout. The caller must have run
+// validateCarrier.
 func prepareOrder(m draw.Image, pass []byte, bitsPerChannel, channels int,
 	salt *[saltBytes]byte, write bool) (mainKeys, []uint32, error) {
 	if len(pass) == 0 {
 		return mainKeys{}, nil, fmt.Errorf("password must not be empty")
 	}
+	order, k, err := prepareSalt(m, bitsPerChannel, channels, salt, write)
+	if err != nil {
+		return mainKeys{}, nil, err
+	}
+	keys := deriveMainKeys(pass, salt[:])
+	cursors.FinishPixelOrder(order, k, keys.orderKey)
+	return keys, order, nil
+}
+
+// prepareFullEncode is prepareEncode for an encoder that knows how long its
+// container is: it writes a fresh salt, derives the keys, and shuffles only
+// the part of the full order the container reaches (cursors.Shuffler), which
+// it returns. The pixels it does not shuffle are never written, and the
+// prefix it returns is identical to the prefix of the complete order, so the
+// image is the same as with prepareEncode; the cost follows the payload
+// instead of the carrier.
+func prepareFullEncode(m draw.Image, pass []byte, paddedLen, bitsPerChannel, channels int) (mainKeys, []uint32, error) {
+	if len(pass) == 0 {
+		return mainKeys{}, nil, fmt.Errorf("password must not be empty")
+	}
+	var salt [saltBytes]byte
+	if _, err := rand.Read(salt[:]); err != nil {
+		return mainKeys{}, nil, err
+	}
+	order, k, err := prepareSalt(m, bitsPerChannel, channels, &salt, true)
+	if err != nil {
+		return mainKeys{}, nil, err
+	}
+	keys := deriveMainKeys(pass, salt[:])
+	need := pixelsFor(containerEnd(saltBytes*8, int64(paddedLen)), bitsPerChannel*channels, len(order))
+	cursors.NewShuffler(order, k, keys.orderKey).Extend(need)
+	return keys, order[:need], nil
+}
+
+// containerEnd returns the stream bit just past a container that starts at
+// stream bit start and holds a padded block of paddedLen bytes: the 4-byte
+// length field, the block and the 32-byte tag.
+func containerEnd(start, paddedLen int64) int64 {
+	return start + 8*(4+paddedLen+32)
+}
+
+// pixelsFor returns how many pixels of an order hold stream bits [0, bits)
+// at bitsPerPixel, at most n (the length of the order).
+func pixelsFor(bits int64, bitsPerPixel, n int) int {
+	p := (bits + int64(bitsPerPixel) - 1) / int64(bitsPerPixel)
+	if p > int64(n) {
+		return n
+	}
+	return int(p)
+}
+
+// prepareSalt computes the public prefix of the order and writes salt to it
+// (or reads salt from it) through a raw, unencrypted cursor. It returns the
+// order with its first k = saltPixels entries final and the rest not yet
+// shuffled: FinishPixelOrder turns it into the full layout, PixelGroups into
+// the grouped one. The caller must have run validateCarrier.
+func prepareSalt(m draw.Image, bitsPerChannel, channels int,
+	salt *[saltBytes]byte, write bool) ([]uint32, int, error) {
 	k := saltPixels(bitsPerChannel * channels)
 	b := m.Bounds()
 	order, err := cursors.NewPixelOrder(b.Dx(), b.Dy(), k)
 	if err != nil {
-		return mainKeys{}, nil, fmt.Errorf("steg: image too small: %w", err)
+		return nil, 0, fmt.Errorf("steg: image too small: %w", err)
 	}
 
 	// Stream bits 0–127 all live in order[:k], which is already final. The
 	// cursor is dropped before order[k:] are shuffled under it.
 	cur, err := cursors.NewRNGCursor(m, cursorOptions(order, bitsPerChannel, channels, write)...)
 	if err != nil {
-		return mainKeys{}, nil, err
+		return nil, 0, err
 	}
 	rw := cursors.CursorAdapter(cur)
 	if write {
@@ -175,36 +234,95 @@ func prepareOrder(m draw.Image, pass []byte, bitsPerChannel, channels int,
 		_, err = io.ReadFull(rw, salt[:])
 	}
 	if err != nil {
-		return mainKeys{}, nil, err
+		return nil, 0, err
 	}
-
-	keys := deriveMainKeys(pass, salt[:])
-	keys.salt = *salt
-	cursors.FinishPixelOrder(order, k, keys.orderKey)
-	return keys, order, nil
+	return order, k, nil
 }
 
-// Overhead is the number of bytes every encoded image spends on framing:
-// 16 (plaintext salt) + 4 (container length) + 4 (embedded real-length prefix)
-// + 32 (HMAC-SHA256 tag).
+// stream is where one container lives: the pixel order its stream bits map
+// to (stream bit b in pixel order[b / bitsPerPixel]) and the stream bit at
+// which the container length field starts. In the full layout the order
+// begins with the salt pixels and the container starts at bit 128, right after
+// the salt, possibly inside the last salt pixel. In the grouped layout the
+// order is the layer's group alone and the container starts at bit 0, so no
+// two layers ever share a pixel.
+type stream struct {
+	order []uint32
+	start int64
+}
+
+// fullStream is the full layout: order from prepareOrder (or FinishPixelOrder).
+func fullStream(order []uint32) stream {
+	return stream{order: order, start: saltBytes * 8}
+}
+
+// groupStream is one layer of the grouped layout: group from PixelGroups,
+// ordered by the layer's own orderKey, as a complete copy. The encoder and
+// decoder shuffle groups in place and only as far as the container reaches
+// (encodeGrouped, tryStream); tests use groupStream as the reference they
+// must agree with.
+func groupStream(group []uint32, keys mainKeys) stream {
+	return stream{order: cursors.ShuffleGroup(group, keys.orderKey), start: 0}
+}
+
+// Overhead is the number of bytes an image in the full layout spends on
+// framing: 16 (plaintext salt) + 4 (container length) + 4 (embedded
+// real-length prefix) + 32 (HMAC-SHA256 tag).
 const Overhead = 56
 
-// CapacityBytes returns the maximum real payload size, in bytes, that m can
-// hold with the given encoding settings. It returns 0 for images too small to
-// hold the framing overhead and for settings or dimensions Encode rejects
-// (bitsPerChannel outside 1..8, channels outside 1..3, too many pixels). It
-// looks only at m's bounds, not its type.
+// LayerOverhead is the number of bytes each layer of the grouped layout spends
+// on framing inside its group: 4 (container length) + 4 (real-length prefix)
+// + 32 (HMAC-SHA256 tag). The salt sits outside the groups and is shared.
+const LayerOverhead = 40
+
+// DeniableCapacityBytes returns the maximum real payload size, in bytes, of
+// one layer of the grouped layout (EncodeDeniable, EncodeDeniableParallel,
+// EncodeLayers): the pixels after the salt are split in two groups and a layer
+// owns one of them. It is a little under half of CapacityBytes. Zero cases as
+// for CapacityBytes.
+func DeniableCapacityBytes(m image.Image, bitsPerChannel, channels int) int {
+	b := m.Bounds()
+	return DeniableCapacityForDims(b.Dx(), b.Dy(), bitsPerChannel, channels)
+}
+
+// DeniableCapacityForDims is DeniableCapacityBytes for an image whose
+// dimensions are known but which has not been decoded yet.
+func DeniableCapacityForDims(w, h, bitsPerChannel, channels int) int {
+	if validateSettings(w, h, bitsPerChannel, channels) != nil {
+		return 0
+	}
+	bpp := channels * bitsPerChannel
+	rest := int64(w)*int64(h) - int64(saltPixels(bpp))
+	if rest <= 0 {
+		return 0
+	}
+	// Both groups get the capacity of the smaller one, floor(rest/2) pixels,
+	// so a payload fits whichever group it lands in.
+	total := int(rest / 2 * int64(bpp) / 8)
+	if total <= LayerOverhead {
+		return 0
+	}
+	return total - LayerOverhead
+}
+
+// CapacityBytes returns the maximum real payload size, in bytes, of the full
+// layout, the default one (Encode, EncodeParallel), which spends the whole
+// carrier on one payload. It returns 0 for images too small to hold the
+// framing and for settings or dimensions Encode rejects (bitsPerChannel
+// outside 1..8, channels outside 1..3, too many pixels). It looks only at m's
+// bounds, not its type.
 //
-// This is the single source of truth for capacity; callers must not reimplement
-// the arithmetic, or they will drift from the encoder and produce payloads it
-// rejects.
+// CapacityBytes, CapacityForDims, DeniableCapacityBytes and
+// DeniableCapacityForDims are the single source of truth for capacity; callers
+// must not reimplement the arithmetic, or they will drift from the encoder and
+// produce payloads it rejects.
 func CapacityBytes(m image.Image, bitsPerChannel, channels int) int {
 	b := m.Bounds()
 	return CapacityForDims(b.Dx(), b.Dy(), bitsPerChannel, channels)
 }
 
-// CapacityForDims is CapacityBytes for an image whose dimensions are known but
-// which has not been decoded yet.
+// CapacityForDims is CapacityBytes for an image whose dimensions are
+// known but which has not been decoded yet.
 func CapacityForDims(w, h, bitsPerChannel, channels int) int {
 	if validateSettings(w, h, bitsPerChannel, channels) != nil {
 		return 0
@@ -232,7 +350,8 @@ const MinPaddedBlock = 64
 
 // paddedSize returns the length of the padded block (the 4-byte real-length
 // prefix, the payload and the random padding) that the encoder writes for a
-// realLen-byte payload into a carrier of the given capacity (CapacityBytes).
+// realLen-byte payload into a carrier or group of the given capacity
+// (DeniableCapacityBytes or CapacityBytes).
 //
 // The block is rounded up to a power-of-two bucket of at least MinPaddedBlock
 // bytes: max(MinPaddedBlock, nextPowerOfTwo(4 + realLen)). If that bucket does
@@ -261,29 +380,29 @@ func paddedSize(realLen, capacity int) int {
 
 // buildPaddedPayload prepends a 4-byte LE real-length prefix and appends random
 // padding up to paddedSize bytes, so the payload size is hidden within its
-// power-of-two bucket. The returned slice is passed directly to
+// power-of-two bucket. capacity is the layout's DeniableCapacityBytes or
+// CapacityBytes. The returned slice is passed directly to
 // container.WritePayload.
 //
 // reserve is the number of padding bytes right after the payload that the
 // caller will overwrite (AuthTagSize for an authenticated encode, else 0): the
 // bucket is sized for len(payload)+reserve, and the payload must leave that
-// much room in the carrier. The reserved bytes are random until overwritten.
-func buildPaddedPayload(m draw.Image, payload []byte, reserve, bitsPerChannel, channels int) ([]byte, error) {
-	cap := CapacityBytes(m, bitsPerChannel, channels)
-	if cap <= 0 {
+// much room in the layout. The reserved bytes are random until overwritten.
+func buildPaddedPayload(payload []byte, reserve, capacity int) ([]byte, error) {
+	if capacity <= 0 {
 		return nil, fmt.Errorf("steg: image too small to hold any payload")
 	}
-	if len(payload)+reserve > cap {
+	if len(payload)+reserve > capacity {
 		if reserve > 0 {
 			return nil, fmt.Errorf("steg: payload too large to authenticate (%d bytes, capacity %d bytes with the %d-byte sender tag)",
-				len(payload), cap-reserve, reserve)
+				len(payload), max(capacity-reserve, 0), reserve)
 		}
-		return nil, fmt.Errorf("steg: payload too large (%d bytes, capacity %d bytes)", len(payload), cap)
+		return nil, fmt.Errorf("steg: payload too large (%d bytes, capacity %d bytes)", len(payload), capacity)
 	}
 	// Layout: [4B real-length][real-payload][random padding] = paddedSize bytes,
-	// at most 4 + cap. Container then writes:
-	// [4B container-length][data][32B HMAC], at most imageTotal - 16 bytes.
-	out := make([]byte, paddedSize(len(payload)+reserve, cap))
+	// at most 4 + capacity. Container then writes:
+	// [4B container-length][data][32B HMAC].
+	out := make([]byte, paddedSize(len(payload)+reserve, capacity))
 	binary.LittleEndian.PutUint32(out[:4], uint32(len(payload)))
 	copy(out[4:], payload)
 	if _, err := rand.Read(out[4+len(payload):]); err != nil {

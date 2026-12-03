@@ -22,11 +22,21 @@ var entryPoints = []struct {
 	name string
 	run  func(m draw.Image, bpc, ch int) error
 }{
+	{"EncodeDeniable", func(m draw.Image, bpc, ch int) error {
+		return steg.EncodeDeniable(m, []byte("pw"), bytes.NewReader([]byte("payload")), bpc, ch)
+	}},
+	{"EncodeDeniableParallel", func(m draw.Image, bpc, ch int) error {
+		return steg.EncodeDeniableParallel(m, []byte("pw"), bytes.NewReader([]byte("payload")), bpc, ch)
+	}},
 	{"Encode", func(m draw.Image, bpc, ch int) error {
 		return steg.Encode(m, []byte("pw"), bytes.NewReader([]byte("payload")), bpc, ch)
 	}},
 	{"EncodeParallel", func(m draw.Image, bpc, ch int) error {
 		return steg.EncodeParallel(m, []byte("pw"), bytes.NewReader([]byte("payload")), bpc, ch)
+	}},
+	{"EncodeLayers", func(m draw.Image, bpc, ch int) error {
+		return steg.EncodeLayers(m, steg.Layer{Pass: []byte("pw"), Payload: []byte("decoy")},
+			steg.Layer{Pass: []byte("pw2"), Payload: []byte("hidden")}, bpc, ch)
 	}},
 	{"Decode", func(m draw.Image, bpc, ch int) error {
 		_, err := steg.Decode(m, []byte("pw"), bpc, ch)
@@ -101,8 +111,8 @@ func TestInvalidSettingsRejected(t *testing.T) {
 		{0, 3, "bits per channel"}, {9, 3, "bits per channel"}, {-1, 3, "bits per channel"},
 		{1, 0, "channels"}, {1, 4, "channels"}, {1, -1, "channels"},
 	} {
-		require.Zero(t, steg.CapacityForDims(500, 500, tc.bpc, tc.ch), "bpc=%d ch=%d", tc.bpc, tc.ch)
-		require.Zero(t, steg.CapacityBytes(image.NewRGBA(image.Rect(0, 0, 500, 500)), tc.bpc, tc.ch))
+		require.Zero(t, steg.DeniableCapacityForDims(500, 500, tc.bpc, tc.ch), "bpc=%d ch=%d", tc.bpc, tc.ch)
+		require.Zero(t, steg.DeniableCapacityBytes(image.NewRGBA(image.Rect(0, 0, 500, 500)), tc.bpc, tc.ch))
 		for _, ep := range entryPoints {
 			m := noisyImage(100, 100, 3)
 			before := bytes.Clone(m.Pix)
@@ -117,12 +127,14 @@ func TestInvalidSettingsRejected(t *testing.T) {
 // describe. The carriers have no pixel storage at all, so any access before
 // validation would panic.
 func TestCarrierDimensionLimits(t *testing.T) {
-	require.Zero(t, steg.CapacityForDims(0, 10, 1, 3))
-	require.Zero(t, steg.CapacityForDims(10, -1, 1, 3))
-	require.Zero(t, steg.CapacityForDims(1<<40, 1<<40, 1, 3), "w*h overflows")
-	require.Zero(t, steg.CapacityForDims(65536, 65536, 1, 1), "2^32 pixels exceed the uint32 index")
-	require.Zero(t, steg.CapacityForDims(65536, 65535, 8, 3), "capacity exceeds the 4 GiB length field")
+	require.Zero(t, steg.DeniableCapacityForDims(0, 10, 1, 3))
+	require.Zero(t, steg.DeniableCapacityForDims(10, -1, 1, 3))
+	require.Zero(t, steg.DeniableCapacityForDims(1<<40, 1<<40, 1, 3), "w*h overflows")
+	require.Zero(t, steg.DeniableCapacityForDims(65536, 65536, 1, 1), "2^32 pixels exceed the uint32 index")
+	require.Zero(t, steg.DeniableCapacityForDims(65536, 65535, 8, 3), "capacity exceeds the 4 GiB length field")
 	require.Equal(t, 65536*65535/8-steg.Overhead, steg.CapacityForDims(65536, 65535, 1, 1))
+	// Grouped: half of the pixels after the 128 salt pixels, minus the layer framing.
+	require.Equal(t, (65536*65535-128)/2/8-steg.LayerOverhead, steg.DeniableCapacityForDims(65536, 65535, 1, 1))
 
 	for _, tc := range []struct {
 		r   image.Rectangle
@@ -147,14 +159,22 @@ func TestCarrierDimensionLimits(t *testing.T) {
 func TestNRGBATransparentRoundTrip(t *testing.T) {
 	alphas := []uint8{0, 1, 77, 128, 254, 255}
 	for _, s := range []struct{ bpc, ch int }{{1, 3}, {2, 2}, {8, 1}, {3, 3}} {
-		payload := subImagePayload(steg.CapacityForDims(160, 120, s.bpc, s.ch) / 2)
+		payload := subImagePayload(steg.DeniableCapacityForDims(160, 120, s.bpc, s.ch) / 2)
 		for _, enc := range []struct {
 			name string
 			fn   func(draw.Image, []byte, *bytes.Reader, int, int) error
 		}{
-			{"Encode", func(m draw.Image, p []byte, r *bytes.Reader, b, c int) error { return steg.Encode(m, p, r, b, c) }},
+			{"Encode", func(m draw.Image, p []byte, r *bytes.Reader, b, c int) error {
+				return steg.Encode(m, p, r, b, c)
+			}},
 			{"EncodeParallel", func(m draw.Image, p []byte, r *bytes.Reader, b, c int) error {
 				return steg.EncodeParallel(m, p, r, b, c)
+			}},
+			{"EncodeDeniable", func(m draw.Image, p []byte, r *bytes.Reader, b, c int) error {
+				return steg.EncodeDeniable(m, p, r, b, c)
+			}},
+			{"EncodeDeniableParallel", func(m draw.Image, p []byte, r *bytes.Reader, b, c int) error {
+				return steg.EncodeDeniableParallel(m, p, r, b, c)
 			}},
 		} {
 			for _, dec := range []struct {
@@ -181,17 +201,19 @@ func TestNRGBATransparentRoundTrip(t *testing.T) {
 }
 
 // TestNRGBASubImageRoundTrip covers an NRGBA sub-image (non-zero origin,
-// stride wider than the sub-image) through the parallel paths.
+// stride wider than the sub-image) through the parallel paths of both singleLayouts.
 func TestNRGBASubImageRoundTrip(t *testing.T) {
-	full := image.NewNRGBA(image.Rect(0, 0, 300, 300))
-	rand.New(rand.NewSource(17)).Read(full.Pix)
-	sub := full.SubImage(image.Rect(37, 81, 290, 260)).(*image.NRGBA)
-	payload := subImagePayload(10000)
-	require.NoError(t, steg.EncodeParallel(sub, []byte("pw"), bytes.NewReader(payload), 1, 3))
-	for _, dec := range []func(draw.Image, []byte, int, int) ([]byte, error){steg.Decode, steg.DecodeParallel} {
-		got, err := dec(sub, []byte("pw"), 1, 3)
-		require.NoError(t, err)
-		require.Equal(t, payload, got)
+	for _, l := range singleLayouts {
+		full := image.NewNRGBA(image.Rect(0, 0, 300, 300))
+		rand.New(rand.NewSource(17)).Read(full.Pix)
+		sub := full.SubImage(image.Rect(37, 81, 290, 260)).(*image.NRGBA)
+		payload := subImagePayload(8000)
+		require.NoError(t, l.encPar(sub, []byte("pw"), bytes.NewReader(payload), 1, 3), l.name)
+		for _, dec := range []func(draw.Image, []byte, int, int) ([]byte, error){steg.Decode, steg.DecodeParallel} {
+			got, err := dec(sub, []byte("pw"), 1, 3)
+			require.NoError(t, err, l.name)
+			require.Equal(t, payload, got, l.name)
+		}
 	}
 }
 

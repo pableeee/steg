@@ -25,9 +25,10 @@ OTR and Signal.
 - The password stays: it still derives every key of the container and still
   decides who can read the payload. Authentication is an extra inside it.
 - The tag is 16 bytes and lives in the padding: no format change, no header,
-  ships on the current format (and works the same in the grouped layout of
-  ADR-002 when that lands, because both layouts share the padded block).
-- One recipient per image. Only the main payload is authenticated.
+  works the same in both layouts of ADR-002, grouped and full, because they
+  share the padded block.
+- One recipient per image. Only the main payload is authenticated: with a
+  decoy (ADR-002), the hidden layer carries the tag and the decoy does not.
 - A requested check that fails is an error; `--allow-unverified` writes the
   payload anyway, with a warning.
 - No GitHub key cache; the matching key's fingerprint is always printed.
@@ -109,7 +110,10 @@ Consequences:
 Package `steg` works with `crypto/ecdh` X25519 keys and knows nothing about
 SSH:
 
-- `EncodeAuth` / `EncodeAuthParallel(m, pass, r, bpc, ch, SenderAuth{Sender, Recipient})`.
+- `EncodeAuth` / `EncodeAuthParallel(m, pass, r, bpc, ch, SenderAuth{Sender, Recipient})`
+  (full layout), `EncodeDeniableAuth` / `EncodeDeniableAuthParallel` (grouped layout),
+  `EncodeLayersAuth` / `EncodeLayersAuthParallel(m, decoy, hidden, …)` (tag on
+  the hidden layer only).
 - `DecodeAuth` / `DecodeAuthParallel(m, pass, bpc, ch, v Verifier) (payload, index, error)`:
   `index` is the matching key, or −1. A −1 is not an error; the caller decides.
   The check reuses the decoded block and salt: no second Argon2id call.

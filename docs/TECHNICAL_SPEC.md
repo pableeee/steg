@@ -22,7 +22,7 @@ this document is wrong.
 1. [Overview](#1-overview)
 2. [Parameters and notation](#2-parameters-and-notation)
 3. [Bit-to-pixel mapping](#3-bit-to-pixel-mapping)
-4. [Pixel order](#4-pixel-order)
+4. [Pixel order](#4-pixel-order) (4.4: [grouped layout](#44-grouped-layout))
 5. [Key derivation](#5-key-derivation)
 6. [Stream cipher](#6-stream-cipher)
 7. [Stream layout and container framing](#7-stream-layout-and-container-framing)
@@ -208,6 +208,60 @@ The last salt pixel `order[k−1]` may also carry the first stream bits after th
 salt (whenever `bpp` does not divide 128). That is consistent: its position is
 fixed by the public prefix, so it is known before `orderKey` exists.
 
+### 4.4 Grouped layout
+
+**Files:** `cursors/order.go` (`PixelGroups`, `ShuffleGroup`), `steg/layers.go`
+(`encodeGrouped`), `steg/decode.go` (`decode`). Design: ADR-002.
+
+The order above, with the secret suffix, is the **full layout**, the default
+(`Encode`, `EncodeParallel`). The deniable encoders (`EncodeDeniable`,
+`EncodeDeniableParallel`, `EncodeLayers`; CLI `--deniable`, `--decoy-input`)
+use the **grouped layout** instead. Its public prefix and salt are identical; what follows the
+salt differs:
+
+```
+groupKey = SHA-256("github.com/pableeee/steg/v3 pixel groups" ‖ salt)   (ASCII, then the 16 salt bytes)
+
+rest = copy(order)                                // order after the public prefix only
+shuffleRange(rest, k, n, groupKey)                // public partition
+r  = n − k
+G0 = rest[k .. k + ⌊r/2⌋ − 1]                     // group 0
+G1 = rest[k + ⌊r/2⌋ .. n − 1]                      // group 1, ⌈r/2⌉ pixels
+
+layerOrder = copy(G)                              // G = G0 or G1
+shuffleRange(layerOrder, 0, len(G), orderKey)     // secret order within the group
+```
+
+Each layer is a stream over its own `layerOrder`: stream bit `b` lives in pixel
+`layerOrder[b / bpp]` (mapping of section 3), and the container of section 7
+starts at stream bit **0** (no salt in this stream): container length at bits
+0–31, then the padded block and the tag. The cipher keystream (section 6)
+starts at bit 0 of this stream. No layer pixel is a salt pixel, and the two
+groups are disjoint.
+
+Padding (section 8) uses the group capacity
+
+```
+capGroup = max(0, ⌊⌊r/2⌋ × bpp / 8⌋ − 40)          // 4 length + 4 real length + 32 tag
+```
+
+(the smaller group, for both groups). The encoder picks a group with a fair
+coin for a single payload; with two layers, the decoy takes a fair-coin group
+and the hidden layer the other. Both layers use the same salt and derive their
+keys (section 5) from it with their own passwords.
+
+Both groups always carry streams of the same length. With a single payload the
+other group gets chaff: a random block of the payload's block length, written
+as a container under keys from `crypto/rand`, which no password decodes. With
+two layers the hidden block is padded to the decoy's block length, and the
+decoy's bucket must be at least the hidden payload's. Chaff is not part of the
+format: a decoder never reads it.
+
+Decode reads the salt, derives the keys once, and tries `G0`, `G1` (each with
+`maxPadded = capGroup + 4`), then the full layout of the rest of this
+document; the first stream whose HMAC verifies is the payload. Sections 7–12
+describe the full layout; the grouped layout differs only as stated here.
+
 ---
 
 ## 5. Key derivation
@@ -371,7 +425,7 @@ tag     = HMAC-SHA256(authKey, payload)[0:16]
 Public keys are the 32-byte X25519 encodings, converted from `ssh-ed25519`
 keys: private scalar = clamp(SHA-512(seed)[0:32]); public u = (1 + y) / (1 − y)
 mod 2^255 − 19, from the Edwards y coordinate. The encoder requires
-`R + 16 ≤ cap` (`AuthCapacityBytes`). A verifier recomputes the tag for each
+`R + 16 ≤ cap` of the layout in use (`AuthCapacityBytes` full, `DeniableAuthCapacityBytes` grouped; with a decoy only the hidden layer is tagged). A verifier recomputes the tag for each
 candidate sender and compares the 16 bytes after the payload in constant
 time; a block with fewer than 16 bytes after the payload carries no tag. This
 is not part of the format: the bytes are padding to every other decoder.

@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -284,6 +285,97 @@ func TestLoadPlane(t *testing.T) {
 	}
 }
 
+func TestParseFlagsLayers(t *testing.T) {
+	cfg, err := parseFlags([]string{"-dir", "x", "-layers"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{60, 252, 1020, 4092, hiddenMax}
+	if !cfg.layers || cfg.decoy != decoyMatch || !slices.Equal(cfg.hidden, want) {
+		t.Fatalf("defaults: layers %v, decoy %d, hidden %v", cfg.layers, cfg.decoy, cfg.hidden)
+	}
+	cells := cfg.cells()
+	if len(cells) != len(want) || cells[0].key() != "60B" || cells[len(cells)-1].key() != "max" {
+		t.Fatalf("cells: %+v", cells)
+	}
+}
+
+// TestEndToEndLayers runs the -layers mode on a small synthetic corpus: two
+// hidden sizes, both classes through the real encoder.
+func TestEndToEndLayers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("end-to-end benchmark run skipped in -short mode")
+	}
+	const n, size = 40, 96
+	dir := synthCorpus(t, n, size)
+	cfg, err := parseFlags([]string{"-dir", dir, "-layers", "-decoy", "match", "-hidden", "60,max",
+		"-splits", "2", "-seed", "3", "-workers", "4", "-learners", "11", "-progress=false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, warn bytes.Buffer
+	rep, err := run(cfg, &out, &warn)
+	if err != nil {
+		t.Fatalf("run: %v\nstderr:\n%s", err, warn.String())
+	}
+	t.Logf("\n%s", out.String())
+	if rep.loaded != n || len(rep.rows) != 2 {
+		t.Fatalf("loaded %d, %d rows; want %d, 2", rep.loaded, len(rep.rows), n)
+	}
+	// With 40 images and crypto/rand inside the encoder, P_E is mostly noise
+	// (0.675 has been seen at the max row); this test checks the pipeline, not
+	// detectability, so it only requires a valid P_E.
+	for _, r := range rep.rows {
+		if r.method != methodLayers || !(r.peMean >= 0 && r.peMean <= 1) {
+			t.Fatalf("row %s @ %s: P_E %v", r.method, r.key(), r.peMean)
+		}
+		if !strings.Contains(out.String(), fmt.Sprintf("%-12s %9s", methodLayers, r.key())) {
+			t.Fatalf("table has no row for %s", r.key())
+		}
+	}
+	// The max row fills a whole group: more bits than the 60-byte row.
+	if !(rep.rows[1].effRate > rep.rows[0].effRate && rep.rows[1].chgRate > rep.rows[0].chgRate) {
+		t.Fatalf("max row not larger than 60B: %+v vs %+v", rep.rows[1], rep.rows[0])
+	}
+	if !strings.Contains(out.String(), "-layers") {
+		t.Fatal("report does not describe the -layers mode")
+	}
+}
+
+// TestEndToEndLayersFeatures runs every attacker on one hidden size: the rows
+// share the embedding (same rates) and the spam row keeps its old label.
+func TestEndToEndLayersFeatures(t *testing.T) {
+	if testing.Short() {
+		t.Skip("end-to-end benchmark run skipped in -short mode")
+	}
+	const n, size = 40, 96
+	dir := synthCorpus(t, n, size)
+	cfg, err := parseFlags([]string{"-dir", dir, "-layers", "-decoy", "max", "-hidden", "max",
+		"-features", "spam,group,decoy", "-splits", "2", "-seed", "3", "-workers", "4",
+		"-learners", "11", "-progress=false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, warn bytes.Buffer
+	rep, err := run(cfg, &out, &warn)
+	if err != nil {
+		t.Fatalf("run: %v\nstderr:\n%s", err, warn.String())
+	}
+	t.Logf("\n%s", out.String())
+	keys := []string{"max", "max/group", "max/decoy"}
+	if len(rep.rows) != len(keys) {
+		t.Fatalf("%d rows, want %d", len(rep.rows), len(keys))
+	}
+	for i, r := range rep.rows {
+		if r.key() != keys[i] {
+			t.Fatalf("row %d is %s, want %s", i, r.key(), keys[i])
+		}
+		if r.chgRate != rep.rows[0].chgRate || r.effRate != rep.rows[0].effRate {
+			t.Fatalf("row %s embedded differently from %s", r.key(), rep.rows[0].key())
+		}
+	}
+}
+
 func TestParseFlags(t *testing.T) {
 	cfg, err := parseFlags([]string{"-dir", "x"})
 	if err != nil {
@@ -302,6 +394,16 @@ func TestParseFlags(t *testing.T) {
 		{"-dir", "x", "-splits", "0"},
 		{"-dir", "x", "-crop", "2"},
 		{"-dir", "x", "extra"},
+		{"-dir", "x", "-layers", "-hidden", "lots"},
+		{"-dir", "x", "-layers", "-hidden", "60,60"},
+		{"-dir", "x", "-layers", "-hidden", "-5"},
+		{"-dir", "x", "-layers", "-decoy", "-1"},
+		{"-dir", "x", "-layers", "-decoy", "some"},
+		{"-dir", "x", "-layers", "-decoy", "1000"},                     // default -hidden includes 4092 and max
+		{"-dir", "x", "-layers", "-decoy", "200", "-hidden", "60,300"}, // 300 needs a 512-byte block
+		{"-dir", "x", "-layers", "-features", "spam,spam"},
+		{"-dir", "x", "-layers", "-features", "cnn"},
+		{"-dir", "x", "-features", "group"},
 	} {
 		if _, err := parseFlags(bad); err == nil {
 			t.Fatalf("parseFlags(%q) accepted", bad)

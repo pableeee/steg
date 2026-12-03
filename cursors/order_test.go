@@ -114,3 +114,61 @@ func TestPixelCountLimits(t *testing.T) {
 		require.Error(t, err, "%dx%d", d[0], d[1])
 	}
 }
+
+// TestPixelGroupsGolden pins the grouped layout: the public partition of the
+// pixels after the salt prefix and the secret order within a group. Like
+// TestPixelOrderGolden, a failure means every grouped image is broken: revert
+// the change or treat it as a deliberate format bump.
+func TestPixelGroupsGolden(t *testing.T) {
+	var key [32]byte
+	for i := range key {
+		key[i] = byte(i)
+	}
+	salt := make([]byte, 16)
+	for i := range salt {
+		salt[i] = byte(0xa0 + i)
+	}
+	order, err := cursors.NewPixelOrder(64, 48, 43)
+	require.NoError(t, err)
+	before := append([]uint32(nil), order...)
+	g0, g1 := cursors.PixelGroups(order, 43, salt)
+	require.Equal(t, before, order, "PixelGroups must not modify its input")
+
+	// 64×48 − 43 = 3029 pixels: floor and ceil of half.
+	require.Len(t, g0, 1514)
+	require.Len(t, g1, 1515)
+	require.Equal(t, []uint32{2942, 2311, 235, 1318, 1662, 1712, 1291, 2833}, g0[:8])
+	require.Equal(t, []uint32{2778, 1722, 903, 1045, 2766, 360, 2768, 2161}, g1[:8])
+	require.Equal(t, []uint32{1559, 2318, 1996, 2577}, g1[len(g1)-4:])
+
+	s0 := cursors.ShuffleGroup(g0, key)
+	require.Equal(t, []uint32{304, 1534, 2097, 2882, 316, 2767, 1482, 2047}, s0[:8])
+	require.Equal(t, []uint32{2726, 1040, 947, 2904}, s0[len(s0)-4:])
+}
+
+// TestPixelGroupsPartition checks that the groups are disjoint, avoid the
+// salt prefix, cover every other pixel, and depend on the salt.
+func TestPixelGroupsPartition(t *testing.T) {
+	for _, tc := range []struct{ w, h, k int }{{64, 48, 43}, {9, 9, 16}, {1, 44, 43}, {200, 3, 128}} {
+		order, err := cursors.NewPixelOrder(tc.w, tc.h, tc.k)
+		require.NoError(t, err)
+		g0, g1 := cursors.PixelGroups(order, tc.k, []byte("salt-a"))
+		require.Equal(t, (tc.w*tc.h-tc.k)/2, len(g0))
+		seen := make(map[uint32]int, tc.w*tc.h)
+		for _, idx := range order[:tc.k] {
+			seen[idx]++
+		}
+		require.ElementsMatch(t, g0, cursors.ShuffleGroup(g0, [32]byte{9}), "ShuffleGroup must permute its group")
+		for _, idx := range append(append([]uint32(nil), g0...), g1...) {
+			seen[idx]++
+		}
+		require.Len(t, seen, tc.w*tc.h, "%dx%d: not every pixel covered", tc.w, tc.h)
+		for idx, n := range seen {
+			require.Equal(t, 1, n, "%dx%d: pixel %d appears %d times", tc.w, tc.h, idx, n)
+		}
+		if tc.w*tc.h-tc.k > 4 {
+			h0, _ := cursors.PixelGroups(order, tc.k, []byte("salt-b"))
+			require.NotEqual(t, g0, h0, "%dx%d: partition must depend on the salt", tc.w, tc.h)
+		}
+	}
+}

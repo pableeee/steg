@@ -171,7 +171,7 @@ func TestGrayPNGCarrier(t *testing.T) {
 
 // TestNonOpaqueCarrierRejected covers the original data-loss bug: PNG and BMP
 // store straight alpha, so writing toDrawImage's premultiplied pixels destroys
-// the hidden bits. Encode must fail and leave nothing at the output path.
+// the hidden bits. encode must fail and leave nothing at the output path.
 // TIFF would round-trip, but is rejected as well so every format behaves the
 // same (see checkCarrierAlpha).
 func TestNonOpaqueCarrierRejected(t *testing.T) {
@@ -271,7 +271,7 @@ func TestWriteVerifiedCatchesLossyOutput(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			err := writeVerified(out, cimg, []byte(testPass), payload, 1, 3, false, nil)
+			err := writeVerified(out, cimg, []layerCheck{{name: "payload", pass: []byte(testPass), payload: payload}}, 1, 3, false)
 			if err == nil || !strings.Contains(err.Error(), "verification failed") {
 				t.Fatalf("want verification failure, got %v", err)
 			}
@@ -343,3 +343,167 @@ type noOpaque struct{ m *image.NRGBA }
 func (n noOpaque) ColorModel() color.Model { return n.m.ColorModel() }
 func (n noOpaque) Bounds() image.Rectangle { return n.m.Bounds() }
 func (n noOpaque) At(x, y int) color.Color { return n.m.At(x, y) }
+
+// TestDecoyRoundTrip encodes a main payload and a decoy through the CLI and
+// decodes each with its own password, sequentially and in parallel, with the
+// decoy password from the flag and from STEG_DECOY_PASSWORD.
+func TestDecoyRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		par, env bool
+	}{{"flag", false, false}, {"env_parallel", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			carrier := filepath.Join(dir, "carrier.png")
+			writeCarrier(t, carrier, noisyNRGBA(128, 128, 40))
+			msg, payload := writePayload(t, dir, 2000, 41)
+			decoyPath := filepath.Join(dir, "decoy.txt")
+			// The decoy must be at least as large as the payload (padding bucket).
+			decoy := bytes.Repeat([]byte("nothing to see here. "), 100)
+			if err := os.WriteFile(decoyPath, decoy, 0600); err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(dir, "out.png")
+
+			setGlobals(t, tc.par, 1, 3)
+			encoderFlags.inputImage, encoderFlags.inputMessage, encoderFlags.outputImage = carrier, msg, out
+			encoderFlags.key, encoderFlags.decoyInput = testPass, decoyPath
+			if tc.env {
+				t.Setenv("STEG_DECOY_PASSWORD", "decoy pass")
+			} else {
+				encoderFlags.decoyKey = "decoy pass"
+			}
+			if err := runEncode(); err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+
+			got, err := decodeFile(t, out, tc.par, 1, 3)
+			if err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("main payload: err %v, equal %v", err, bytes.Equal(got, payload))
+			}
+			decoded := filepath.Join(dir, "decoy.out")
+			if err := runDecodeTo(t, out, decoded, "decoy pass"); err != nil {
+				t.Fatalf("decode decoy: %v", err)
+			}
+			if b, _ := os.ReadFile(decoded); !bytes.Equal(b, decoy) {
+				t.Fatalf("decoy decodes to %q", b)
+			}
+		})
+	}
+}
+
+func TestDecoyFlagErrors(t *testing.T) {
+	dir := t.TempDir()
+	carrier := filepath.Join(dir, "carrier.png")
+	writeCarrier(t, carrier, noisyNRGBA(64, 64, 42))
+	// 50 bytes: the same padding bucket as the 5-byte decoy.
+	msg, _ := writePayload(t, dir, 50, 43)
+	bigMsg := filepath.Join(dir, "big-payload.bin")
+	if err := os.WriteFile(bigMsg, make([]byte, 100), 0600); err != nil {
+		t.Fatal(err)
+	}
+	decoyPath := filepath.Join(dir, "decoy.txt")
+	if err := os.WriteFile(decoyPath, []byte("decoy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bigDecoy := filepath.Join(dir, "big-decoy.bin")
+	big := make([]byte, steg.DeniableCapacityBytes(noisyNRGBA(64, 64, 42), 1, 3)+1)
+	if err := os.WriteFile(bigDecoy, big, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out.png")
+
+	for _, tc := range []struct {
+		name  string
+		setup func()
+		want  string
+	}{
+		{"same_password", func() { encoderFlags.decoyKey = testPass }, "must differ"},
+		{"decoy_password_without_input", func() {
+			encoderFlags.decoyInput = ""
+			encoderFlags.decoyKey = "other"
+		}, "needs --decoy-input"},
+		// No password is available and stdin is not a terminal, so reaching the
+		// prompt would fail with "no password provided": getting the size
+		// error instead shows that sizes are checked before any prompt.
+		{"decoy_too_large_before_prompt", func() {
+			encoderFlags.key = ""
+			encoderFlags.decoyInput = bigDecoy
+		}, "decoy too large"},
+		// A 5-byte decoy (64-byte block) for a 100-byte payload (128): the
+		// decoy would have to be padded beyond its bucket. Also before any
+		// prompt.
+		{"decoy_smaller_than_payload_before_prompt", func() {
+			encoderFlags.key = ""
+			encoderFlags.inputMessage = bigMsg
+		}, "use a larger decoy, at least 61 bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("STEG_PASSWORD", "")
+			t.Setenv("STEG_DECOY_PASSWORD", "")
+			setGlobals(t, false, 1, 3)
+			encoderFlags.inputImage, encoderFlags.inputMessage, encoderFlags.outputImage = carrier, msg, out
+			encoderFlags.key, encoderFlags.decoyInput = testPass, decoyPath
+			tc.setup()
+			err := runEncode()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want an error containing %q", err, tc.want)
+			}
+			if _, err := os.Stat(out); err == nil {
+				t.Fatal("output written despite the error")
+			}
+		})
+	}
+}
+
+// TestDeniableFlag checks that the default is the full layout (a payload
+// larger than a group fits), that --deniable rejects that payload with a hint,
+// and that --deniable writes a grouped image that decodes.
+func TestDeniableFlag(t *testing.T) {
+	dir := t.TempDir()
+	carrier := filepath.Join(dir, "carrier.png")
+	img := noisyNRGBA(64, 64, 44)
+	writeCarrier(t, carrier, img)
+	n := steg.DeniableCapacityBytes(img, 1, 3) + 100
+	if n > steg.CapacityBytes(img, 1, 3) {
+		t.Fatal("test payload does not fit the full layout")
+	}
+	msg, payload := writePayload(t, dir, n, 45)
+	out := filepath.Join(dir, "out.png")
+
+	if err := encodeFile(t, carrier, msg, out, false, 1, 3); err != nil {
+		t.Fatalf("default encode: %v", err)
+	}
+	got, err := decodeFile(t, out, false, 1, 3)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("default decode: err %v", err)
+	}
+
+	encodeDeniable := func(msg string) error {
+		setGlobals(t, false, 1, 3)
+		encoderFlags.inputImage, encoderFlags.inputMessage, encoderFlags.outputImage = carrier, msg, out
+		encoderFlags.key, encoderFlags.deniable = testPass, true
+		return runEncode()
+	}
+	err = encodeDeniable(msg)
+	if err == nil || !strings.Contains(err.Error(), "without --deniable") {
+		t.Fatalf("got %v, want a too-large error saying it fits without --deniable", err)
+	}
+
+	small, smallPayload := writePayload(t, dir, 200, 46)
+	if err := encodeDeniable(small); err != nil {
+		t.Fatalf("encode --deniable: %v", err)
+	}
+	got, err = decodeFile(t, out, false, 1, 3)
+	if err != nil || !bytes.Equal(got, smallPayload) {
+		t.Fatalf("decode --deniable: err %v", err)
+	}
+	// The image is in the grouped layout: the password owns one of the groups.
+	written, err := decodeImage(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, _, err := steg.LayerFootprint(toDrawImage(written), []byte(testPass), 1, 3); err != nil || g < 0 {
+		t.Fatalf("--deniable did not write the grouped layout: group %d, err %v", g, err)
+	}
+}

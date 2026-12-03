@@ -251,3 +251,196 @@ func TestEmbedToolMatchesPlan(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanLayers512(t *testing.T) {
+	const w, h = 512, 512
+	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)
+	want := map[int]int{ // hidden payload -> block
+		0: 64, 60: 64, 61: 128, 252: 256, 1020: 1024, 4092: 4096, 4093: 8192,
+		hiddenMax: capacity + 4, capacity: capacity + 4,
+	}
+	for hidden, block := range want {
+		p, err := planLayers(w, h, hidden, decoyMatch, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.block != block {
+			t.Fatalf("hidden %d: block %d, want %d", hidden, p.block, block)
+		}
+		if got := float64(steg.LayerOverhead-4+p.block) * 8 / (w * h); p.effRate != got {
+			t.Fatalf("hidden %d: effRate %v, want %v", hidden, p.effRate, got)
+		}
+	}
+	if p, _ := planLayers(w, h, hiddenMax, hiddenMax, 1); p.hiddenLen != capacity || p.decoyLen != capacity {
+		t.Fatalf("max: hidden %d, want the group capacity %d", p.hiddenLen, capacity)
+	}
+	if _, err := planLayers(w, h, capacity+1, 0, 1); err == nil {
+		t.Fatal("a hidden payload larger than a group was accepted")
+	}
+}
+
+func TestPlanLayersDecoy(t *testing.T) {
+	const w, h = 512, 512
+	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)
+	for _, tc := range []struct{ hidden, decoy, want int }{
+		{1020, decoyMatch, 1020}, {hiddenMax, decoyMatch, capacity},
+		{60, hiddenMax, capacity}, {60, 40, 40}, {1000, 600, 600},
+	} {
+		p, err := planLayers(w, h, tc.hidden, tc.decoy, 1)
+		if err != nil || p.decoyLen != tc.want {
+			t.Fatalf("hidden %d, decoy %d: decoyLen %d, err %v; want %d", tc.hidden, tc.decoy, p.decoyLen, err, tc.want)
+		}
+	}
+	if _, err := planLayers(w, h, 60, capacity+1, 1); err == nil {
+		t.Fatal("a decoy larger than a group was accepted")
+	}
+	// A decoy in a smaller bucket than the hidden payload is rejected before
+	// any encode, as steg.EncodeLayers would reject it.
+	if _, err := planLayers(w, h, 1020, 500, 1); err == nil {
+		t.Fatal("a decoy in a smaller bucket than the hidden payload was accepted")
+	}
+}
+
+// planGrouped picks the bucket whose single-payload grouped stream (salt
+// included) is closest to the rate, and embedGrouped decodes back.
+func TestPlanAndEmbedGrouped(t *testing.T) {
+	const w, h = 512, 512
+	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)
+	for rate, block := range map[float64]int{
+		0.0035: 64, 0.0094: 256, 0.0328: 1024, 0.1265: 4096, 0.4998: capacity + 4,
+	} {
+		p, err := planGrouped(w, h, rate)
+		if err != nil || p.block != block {
+			t.Fatalf("rate %v: block %d, err %v; want %d", rate, p.block, err, block)
+		}
+	}
+
+	const sw, sh = 128, 128
+	cover := make([]uint8, sw*sh)
+	crng := rand.New(rand.NewPCG(5, 6))
+	for i := range cover {
+		cover[i] = uint8(crng.IntN(256))
+	}
+	p, err := planGrouped(sw, sh, 0.05)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := make([]uint8, len(cover))
+	if _, err := embedGrouped(dst, cover, sw, sh, p, rand.New(rand.NewPCG(7, 8))); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := steg.Decode(planeImage(dst, sw, sh), toolPassword, 1, 1); err != nil || len(got) != p.payloadLen {
+		t.Fatalf("grouped plane: %d bytes, err %v; want %d", len(got), err, p.payloadLen)
+	}
+}
+
+// The -layers embedders produce what they claim: the decoy-only plane decodes
+// with the decoy password and nothing else, the layered plane decodes both
+// payloads at their sizes, every change is ±1, and the changes agree with the
+// planned stream sizes: both groups carry a stream of the hidden layer's size
+// (the decoy matches it), and a decoy-only plane carries its decoy's stream
+// twice (the decoy and the chaff). planeImage rebuilds the image from the R
+// plane, which is all that carries the payload at 1 channel.
+func TestEmbedLayersMatchesPlan(t *testing.T) {
+	const w, h, decoyLen = 256, 256, 40
+	cover := make([]uint8, w*h)
+	crng := rand.New(rand.NewPCG(9, 10))
+	for i := range cover {
+		cover[i] = uint8(crng.IntN(256))
+	}
+	// Salt (128 bits) plus two streams of the given block; about half of the
+	// written bits change a pixel.
+	checkChanges := func(what string, changed, block int) {
+		t.Helper()
+		bits := 128 + 2*float64(steg.LayerOverhead-4+block)*8
+		sd := math.Sqrt(bits) / 2
+		if math.Abs(float64(changed)-bits/2) > 5*sd {
+			t.Fatalf("%s: %d changes, want about %.0f", what, changed, bits/2)
+		}
+	}
+
+	neg := make([]uint8, len(cover))
+	_, changed, err := embedDecoy(neg, cover, w, h, decoyLen, layerOpts{channels: 1}, rand.New(rand.NewPCG(1, 2)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkChanges("decoy only", changed, steg.MinPaddedBlock)
+	if got, err := steg.Decode(planeImage(neg, w, h), toolPassword, 1, 1); err != nil || len(got) != decoyLen {
+		t.Fatalf("decoy-only plane: decoy %d bytes, err %v", len(got), err)
+	}
+	if _, err := steg.Decode(planeImage(neg, w, h), hiddenPassword, 1, 1); err == nil {
+		t.Fatal("decoy-only plane decodes with the hidden password")
+	}
+
+	for _, hidden := range []int{60, 1020, hiddenMax} {
+		plan, err := planLayers(w, h, hidden, decoyMatch, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := make([]uint8, len(cover))
+		_, changed, err := embedLayers(dst, cover, w, h, plan, layerOpts{channels: 1}, rand.New(rand.NewPCG(3, 4)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range dst {
+			if d := int(dst[i]) - int(cover[i]); d < -1 || d > 1 {
+				t.Fatalf("hidden %d: pixel %d changed by %d", hidden, i, d)
+			}
+		}
+		m := planeImage(dst, w, h)
+		if got, err := steg.Decode(m, toolPassword, 1, 1); err != nil || len(got) != plan.decoyLen {
+			t.Fatalf("hidden %d: decoy %d bytes, err %v", hidden, len(got), err)
+		}
+		if got, err := steg.Decode(m, hiddenPassword, 1, 1); err != nil || len(got) != plan.hiddenLen {
+			t.Fatalf("hidden %d: hidden %d bytes, err %v", hidden, len(got), err)
+		}
+		checkChanges("layers", changed, plan.block)
+	}
+}
+
+// With -layer-channels and -parallel the embedders still produce what they
+// claim, checked on the returned image (at more than one channel the R plane
+// alone does not carry the streams): the decoy-only image decodes with the
+// decoy password and nothing else, the layered one decodes both payloads,
+// and dst is the image's R plane.
+func TestEmbedLayersOptions(t *testing.T) {
+	const w, h = 128, 128
+	cover := make([]uint8, w*h)
+	crng := rand.New(rand.NewPCG(11, 12))
+	for i := range cover {
+		cover[i] = uint8(crng.IntN(256))
+	}
+	for _, opts := range []layerOpts{{1, true}, {3, false}, {3, true}} {
+		plan, err := planLayers(w, h, 600, decoyMatch, opts.channels)
+		if err != nil {
+			t.Fatal(err)
+		}
+		neg := make([]uint8, len(cover))
+		img, _, err := embedDecoy(neg, cover, w, h, plan.decoyLen, opts, rand.New(rand.NewPCG(1, 2)))
+		if err != nil {
+			t.Fatalf("%+v decoy: %v", opts, err)
+		}
+		if got, err := steg.Decode(img, toolPassword, 1, opts.channels); err != nil || len(got) != plan.decoyLen {
+			t.Fatalf("%+v decoy only: decoy %d bytes, err %v", opts, len(got), err)
+		}
+		if _, err := steg.Decode(img, hiddenPassword, 1, opts.channels); err == nil {
+			t.Fatalf("%+v: decoy-only image decodes with the hidden password", opts)
+		}
+		dst := make([]uint8, len(cover))
+		img, _, err = embedLayers(dst, cover, w, h, plan, opts, rand.New(rand.NewPCG(3, 4)))
+		if err != nil {
+			t.Fatalf("%+v layers: %v", opts, err)
+		}
+		for i := range dst {
+			if dst[i] != img.Pix[4*i] {
+				t.Fatalf("%+v: dst[%d] is not the R plane", opts, i)
+			}
+		}
+		if got, err := steg.Decode(img, toolPassword, 1, opts.channels); err != nil || len(got) != plan.decoyLen {
+			t.Fatalf("%+v: decoy %d bytes, err %v", opts, len(got), err)
+		}
+		if got, err := steg.Decode(img, hiddenPassword, 1, opts.channels); err != nil || len(got) != plan.hiddenLen {
+			t.Fatalf("%+v: hidden %d bytes, err %v", opts, len(got), err)
+		}
+	}
+}
