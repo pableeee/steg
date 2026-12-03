@@ -24,26 +24,31 @@ other tools have, and making the format easy to reimplement correctly.
 
 ## Distinctive features
 
-### 1. Deniable layers (two passwords, two payloads) — in PR #12
+### 1. Deniable layers (two passwords, two payloads) — done (PR #12)
 
 One image, two payloads, each under its own password. Under coercion the owner
 reveals the decoy password; nothing in the image proves another layer exists.
-Implemented as the grouped layout: the carrier is split into two disjoint
-pixel groups per image, and every default encode writes streams of equal
-length into both: payload plus chaff (random data no password decodes), or
-decoy plus hidden payload. `--decoy-input` adds the decoy, which must be at
-least as large as the hidden payload; `--full` keeps the whole-carrier layout
-for large payloads without deniability.
+Implemented as the grouped layout, opt-in with `--deniable` (implied by
+`--decoy-input`): the carrier is split into two disjoint pixel groups per
+image, and both always get streams of equal length: payload plus chaff
+(random data no password decodes), or decoy plus hidden payload. The decoy
+must be at least as large as the hidden payload. Without the flag steg uses
+the whole-carrier layout, as before.
 
-Design, rejected alternative and measurements: `docs/adr-002-deniable-layers.md`
-(arrives with PR #12).
+Design, rejected alternative and measurements:
+[adr-002-deniable-layers.md](adr-002-deniable-layers.md).
 
 Measured with `stegbench -layers` (3,000 BOSSbase images): before chaff, an
 attacker with the decoy password reached P_E 0.41 at 60 bytes and 0.12 at
 1 KiB; with chaff, that attacker, one that only knows the public partition and
-whole-image SPAM are all at P_E ≈ 0.50 from 60 bytes to a whole group. The
-cost: a single payload is detected against its cover like one of twice the
-rate.
+whole-image SPAM are all at P_E ≈ 0.50 from 60 bytes to a whole group, at 1
+and 3 channels, with the sequential and the parallel encoder. The cost: a
+single payload is detected against its cover like one of twice the rate,
+which is why the layout is not the default.
+
+Left for later: a colour corpus and an attacker that compares channels
+(BOSSbase is grayscale), richer features (SRM-style), and the decoy's size as
+circumstantial evidence.
 
 ### 2. JPEG carriers that survive messaging apps
 
