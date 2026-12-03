@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "steg",
+  "version": "0.1.0",
+  "description": "Hide an encrypted message in a PNG, or read one, with the steg format. Everything runs locally.",
+  "action": { "default_title": "Open steg" },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["contextMenus"],
+  "optional_host_permissions": ["<all_urls>"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "icons": { "16": "icon-16.png", "48": "icon-48.png", "128": "icon-128.png" }
+}

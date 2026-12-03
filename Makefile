@@ -26,3 +26,29 @@ build:
 .PHONY: install
 install:
 	go install ./cmd/steg
+
+## web: build the browser app (steg.wasm + web/) into dist/web
+# Serve dist/web over HTTP to use it: `python3 -m http.server -d dist/web`.
+.PHONY: web
+web:
+	mkdir -p dist/web
+	GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o dist/web/steg.wasm ./cmd/stegwasm
+	cp "$$(go env GOROOT)/lib/wasm/wasm_exec.js" dist/web/
+	cp web/* dist/web/
+
+## extension: build the Chrome extension into dist/extension and dist/steg-extension.zip
+# Load dist/extension with chrome://extensions → Developer mode → Load unpacked.
+# The page's CSP is widened so it can download images from the sites the user
+# grants (the manifest's optional host permissions); the web build keeps
+# connect-src to itself and api.github.com.
+.PHONY: extension
+extension: web
+	mkdir -p dist/extension
+	cp dist/web/* extension/* dist/extension/
+	sed -i "s|connect-src 'self' https://api.github.com|connect-src 'self' https: http: data:|" dist/extension/index.html
+	grep -q "connect-src 'self' https: http: data:" dist/extension/index.html
+	cd dist/extension && python3 -m zipfile -c ../steg-extension.zip *
+## web-test: browser tests of the web app and the extension (see cmd/stegwasm/e2e/run.sh)
+.PHONY: web-test
+web-test: extension
+	cmd/stegwasm/e2e/run.sh
