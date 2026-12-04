@@ -290,12 +290,12 @@ func TestParseFlagsLayers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []int{60, 252, 1020, 4092, hiddenMax}
+	want := []int{44, 236, 1004, 4076, hiddenMax}
 	if !cfg.layers || cfg.decoy != decoyMatch || !slices.Equal(cfg.hidden, want) {
 		t.Fatalf("defaults: layers %v, decoy %d, hidden %v", cfg.layers, cfg.decoy, cfg.hidden)
 	}
 	cells := cfg.cells()
-	if len(cells) != len(want) || cells[0].key() != "60B" || cells[len(cells)-1].key() != "max" {
+	if len(cells) != len(want) || cells[0].key() != "44B" || cells[len(cells)-1].key() != "max" {
 		t.Fatalf("cells: %+v", cells)
 	}
 }

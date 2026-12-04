@@ -68,7 +68,8 @@ the tag there:
 
     [4 B real length][payload][16 B tag][random padding]
 
-The encoder sizes the bucket for `payload + 16`, so the tag always fits; the
+The encoder sizes every bucket for `payload + 16`, authenticated or not, so
+the tag always fits and the block length does not depend on it; the
 authenticated capacity is `CapacityBytes − 16` (`AuthCapacityBytes`). The tag
 depends on the salt, which exists only once the salt is written, so the
 encoder builds the padded block first and fills the tag in after
@@ -84,8 +85,23 @@ Consequences:
   someone else" are the same answer, by design.
 - **A false match** on an image with no tag means 16 random bytes equal a
   given HMAC: probability 2^−128 per candidate key.
-- **Cost.** Payloads of up to 44 bytes stay in the 64-byte bucket (60 without
-  authentication). Above that the bucket is chosen for `payload + 16`.
+- **Same block length either way.** The password holder decrypts the whole
+  padded block, so they see the real length and the block length. When only
+  authenticated payloads were sized for `payload + 16`, a payload in the 16
+  bytes below a bucket edge (45 to 60 bytes, 109 to 124, and so on) got a
+  block one bucket larger than its length needed, which revealed the tag: a
+  50-byte payload wrote a 64-byte block unsigned and a 128-byte one signed.
+  Since the fix (2026-12-04) every block is sized for `payload + 16`, so the
+  length alone fixes the block. Unsigned payloads in those windows pay a
+  larger bucket; capacity does not change, since a payload too large for the
+  tag room fills the carrier as before. The decoy rule (ADR-002) follows the
+  same buckets, so authenticating the hidden payload never changes which
+  decoys are accepted. `steg/tagbucket_internal_test.go` pins both
+  invariants, through the real encoders in every layout. Images encoded
+  before the fix decode unchanged; those signed in the window still show the
+  oversized block.
+- **Cost.** Payloads of up to 44 bytes stay in the 64-byte bucket, signed or
+  not.
 
 ## Properties
 

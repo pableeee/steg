@@ -130,7 +130,7 @@ func parseFlags(args []string) (config, error) {
 	fs.BoolVar(&cfg.layers, "layers", false, "measure decoy only vs decoy + hidden in the grouped layout instead of cover vs stego (-methods and -rates are ignored)")
 	fs.StringVar(&decoy, "decoy", "match", "-layers: decoy payload size in bytes, max (a whole group) or match (the same size as each row's hidden payload); "+
 		"the encoder rejects a decoy whose padding bucket is smaller than the hidden payload's")
-	fs.StringVar(&hidden, "hidden", "60,252,1020,4092,max", "-layers: comma-separated hidden payload sizes in bytes; max = the whole group")
+	fs.StringVar(&hidden, "hidden", "44,236,1004,4076,max", "-layers: comma-separated hidden payload sizes in bytes; max = the whole group")
 	fs.IntVar(&cfg.lopts.channels, "layer-channels", 1, "-layers: channels the encoder writes at 1 bit each (1-3); the cover plane is copied to R, G and B and the attackers' residuals come from R")
 	fs.BoolVar(&cfg.lopts.parallel, "parallel", false, "-layers: write with steg.EncodeDeniableParallel and steg.EncodeLayersParallel")
 	fs.StringVar(&features, "features", featSPAM, "-layers: comma-separated feature sets, one attacker each: spam (whole plane), "+

@@ -55,7 +55,7 @@ anyone can read the salt. Everything after them depends on Argon2id output:
 locating, decrypting or verifying any payload bit for a candidate password
 costs one Argon2id call.
 
-The padded block is `max(64, nextPowerOfTwo(4 + payload))` bytes
+The padded block is `max(64, nextPowerOfTwo(4 + payload + 16))` bytes (the 16 bytes are room for an optional sender tag)
 (`MinPaddedBlock` = 64; it was 4096 before), or the whole capacity when that
 bucket does not fit (`paddedSize` in `steg/steg.go`).
 Only the stream up to the end of the tag is written, so a small payload

@@ -43,7 +43,7 @@
 - **Strong key derivation** — Argon2id (time=2, mem=64 MiB, threads=4) derives independent encryption and MAC keys, the cipher nonce and the pixel-order key from the password and per-image random salt in a single call.
 - **Random salt per encode** — `crypto/rand` generates a fresh 16-byte salt on every encode, stored in plaintext at publicly known pixel positions; Argon2id derives all keys and the cipher nonce from the password and this salt, so each encode produces a unique keystream even with the same password and carrier.
 - **Keyed pixel traversal** — after the salt pixels, pixels are visited in a Fisher-Yates order driven by ChaCha8 under a key from Argon2id, so recomputing the order for a guessed password costs a full KDF call. With bounded padding only a prefix of this order is written, so the touched pixels are a keyed pseudorandom subset spread over the whole image (see [Security design](#security-design)).
-- **Bounded padding** — the payload is padded to a power-of-two bucket of at least 64 bytes (`max(64, nextPowerOfTwo(4 + payload))`), not to the whole carrier; pixels past the end of the stream keep their original values. A 31-byte text in a 1024×1536 photo changes 0.0165% of the pixels instead of 87.5%. Payloads whose bucket does not fit fill the carrier as before. The bucket hides the payload size only to within a power of two.
+- **Bounded padding** — the payload is padded to a power-of-two bucket of at least 64 bytes (`max(64, nextPowerOfTwo(4 + payload + 16))`, room for an optional sender tag included), not to the whole carrier; pixels past the end of the stream keep their original values. A 31-byte text in a 1024×1536 photo changes 0.0165% of the pixels instead of 87.5%. Payloads whose bucket does not fit fill the carrier as before. The bucket hides the payload size only to within a power of two.
 - **LSB matching at 1 bit per channel** — a channel whose low bit must change moves ±1 in a random direction instead of to its pair partner, which removes the signature chi-square and RS analysis look for. The decoder reads the same bits, so images stay compatible both ways. With 2–8 bits per channel the encoder still uses plain replacement.
 - **Safe CLI writes** — `encode` refuses transparent carriers, and verifies that the image it wrote decodes back to the payload (and the decoy, if any) before putting it at the output path.
 - **Configurable capacity vs. detectability** — `--bits-per-channel` (1–8 LSBs per channel) and `--channels` (1=R, 2=R+G, 3=R+G+B) let you trade off payload capacity against visual impact. At 1 bit/channel no pixel changes by more than ±1.
@@ -264,7 +264,7 @@ What it proves, and to whom:
 - **Nobody else**: the tag is computed from a Diffie-Hellman secret both sides share, so the recipient could have produced it too. Handing the image and the keys to a third party proves nothing about the author, which is the point. A signature would be transferable proof, and anyone who decoded a signed payload could re-embed it elsewhere as yours.
 - **Third parties cannot forge** a tag without one of the two private keys.
 
-A requested check that fails (no tag, another sender, or a payload for another recipient; these are indistinguishable on purpose) is an error and nothing is written, unless `--allow-unverified`. Without `--auth-key`, `decode` does not look for a tag at all and cannot tell whether one is there. The tag works in every layout (default, `--deniable`); with `--decoy-input` it goes on the main (hidden) payload only, never on the decoy. A tag costs 16 bytes of capacity: payloads of up to 44 bytes stay in the smallest padding bucket (60 without it). Design and threat model: [docs/adr-003-deniable-sender-auth.md](docs/adr-003-deniable-sender-auth.md).
+A requested check that fails (no tag, another sender, or a payload for another recipient; these are indistinguishable on purpose) is an error and nothing is written, unless `--allow-unverified`. Without `--auth-key`, `decode` does not look for a tag at all and cannot tell whether one is there. The tag works in every layout (default, `--deniable`); with `--decoy-input` it goes on the main (hidden) payload only, never on the decoy. A tag costs 16 bytes of capacity. Every padded block keeps room for a tag, signed or not, so the block length the password holder sees is the same either way: payloads of up to 44 bytes stay in the smallest padding bucket. Design and threat model: [docs/adr-003-deniable-sender-auth.md](docs/adr-003-deniable-sender-auth.md).
 
 ### Capacity
 
@@ -511,7 +511,7 @@ Bit offset           Size        Cipher                  Field
                                                          (stream ends here; later pixels untouched)
 ```
 
-The padded block (real length + payload + padding, `4 + N + P` bytes) is `max(64, nextPowerOfTwo(4 + N))` bytes (`steg.MinPaddedBlock` = 64), or `capacity + 4` bytes when that bucket does not fit the carrier, in which case the stream fills the carrier exactly. A single AES-128-CTR payload cipher (`AES-CTR(encKey, payloadNonce)`) encrypts everything from bit 128 onward. The 16-byte `randomSalt` at bits 0–127 is stored in plaintext — an attacker who sees it still cannot derive any keys without the password. Argon2id takes the password and `randomSalt` and produces all key material (encKey, macKey, payloadNonce, orderKey) in a single call, so no bootstrap cipher is needed.
+The padded block (real length + payload + padding, `4 + N + P` bytes) is `max(64, nextPowerOfTwo(4 + N + 16))` bytes (`steg.MinPaddedBlock` = 64; the 16 bytes are room for a sender tag, reserved whether or not the payload is signed), or `capacity + 4` bytes when that bucket does not fit the carrier, in which case the stream fills the carrier exactly. A single AES-128-CTR payload cipher (`AES-CTR(encKey, payloadNonce)`) encrypts everything from bit 128 onward. The 16-byte `randomSalt` at bits 0–127 is stored in plaintext — an attacker who sees it still cannot derive any keys without the password. Argon2id takes the password and `randomSalt` and produces all key material (encKey, macKey, payloadNonce, orderKey) in a single call, so no bootstrap cipher is needed.
 
 The decoder accepts any container length up to `capacity + 4`, so images written by the previous full-carrier encoder decode with this build and vice versa; bounded padding, LSB matching and lowering the floor from 4096 to 64 bytes did not change the format.
 
@@ -790,8 +790,10 @@ The cover-vs-stego numbers above answer "is there a payload?". Deniability needs
 
 ```bash
 go run ./cmd/stegbench -dir ~/datasets/bossbase/extracted/BOSSbase_1.01 -layers
-go run ./cmd/stegbench -dir ~/datasets/bossbase/extracted/BOSSbase_1.01 -layers -decoy 40 -hidden 60,252,1020,4092,max
+go run ./cmd/stegbench -dir ~/datasets/bossbase/extracted/BOSSbase_1.01 -layers -decoy 40 -hidden 44,236,1004,4076,max
 ```
+
+The results below used `-hidden 60,252,1020,4092,max`: the largest payloads of the 64-, 256-, 1024- and 4096-byte blocks then. Every block now keeps room for a sender tag, so the same blocks hold 44, 236, 1004 and 4076 bytes, the current default.
 
 **Results** on BOSSbase 1.01, all 10,000 images, 5 splits (20 min 49 s, 5.4 GB peak on the 32-thread machine; Argon2id dominates, at eleven calls per image). "Hidden rate" is the hidden layer's own stream (length, block, tag) in bits per pixel. "Changed" counts the pixels changed by decoy and hidden together. The `matching` column is the simulated lone payload at the same rate, from a separate cover-vs-stego run on the same images (44 s):
 

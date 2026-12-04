@@ -354,20 +354,27 @@ const MinPaddedBlock = 64
 // (DeniableCapacityBytes or CapacityBytes).
 //
 // The block is rounded up to a power-of-two bucket of at least MinPaddedBlock
-// bytes: max(MinPaddedBlock, nextPowerOfTwo(4 + realLen)). If that bucket does
-// not fit the carrier, the block is capacity + 4 bytes, i.e. the carrier is
-// filled completely, as for payloads near capacity or carriers whose
-// capacity + 4 is below MinPaddedBlock. Only the stream prefix up to the end
-// of the tag is written; every pixel past it keeps its original value.
+// bytes: max(MinPaddedBlock, nextPowerOfTwo(4 + realLen + AuthTagSize)). If
+// that bucket does not fit the carrier, the block is capacity + 4 bytes, i.e.
+// the carrier is filled completely, as for payloads near capacity or carriers
+// whose capacity + 4 is below MinPaddedBlock. Only the stream prefix up to the
+// end of the tag is written; every pixel past it keeps its original value.
+//
+// The bucket always leaves room for a sender tag, whether or not the payload
+// carries one. Whoever holds the password sees the real length and the block
+// length; if only authenticated payloads were sized for the tag, a block one
+// bucket larger than the length alone needs would reveal that a tag is there
+// (docs/adr-003-deniable-sender-auth.md). The block depends on the length
+// only, and the tag stays hidden in the padding.
 //
 // The bucket leaks only the order of magnitude of the payload size, through the
 // (encrypted) container length and through the embedding rate a steganalyst
 // could estimate. Above the floor it costs at most twice the bits an unpadded
-// payload would change; payloads of up to MinPaddedBlock-4 bytes all write
-// MinPaddedBlock. The caller must have checked realLen <= capacity.
+// payload would change; payloads of up to MinPaddedBlock-4-AuthTagSize bytes
+// all write MinPaddedBlock. The caller must have checked realLen <= capacity.
 func paddedSize(realLen, capacity int) int {
 	full := int64(capacity) + 4
-	need := int64(realLen) + 4
+	need := int64(realLen) + 4 + AuthTagSize
 	bucket := int64(MinPaddedBlock)
 	for bucket < need && bucket < full {
 		bucket <<= 1
@@ -378,6 +385,13 @@ func paddedSize(realLen, capacity int) int {
 	return int(bucket)
 }
 
+// PaddedBlockSize is the padded block (real-length prefix, payload and
+// padding, without the container's length field and HMAC) the encoders write
+// for a payloadLen-byte payload into a layout of the given capacity
+// (CapacityBytes, or DeniableCapacityBytes for a group). For tools that model
+// the encoder's embedding rate, such as cmd/stegbench.
+func PaddedBlockSize(payloadLen, capacity int) int { return paddedSize(payloadLen, capacity) }
+
 // buildPaddedPayload prepends a 4-byte LE real-length prefix and appends random
 // padding up to paddedSize bytes, so the payload size is hidden within its
 // power-of-two bucket. capacity is the layout's DeniableCapacityBytes or
@@ -386,8 +400,9 @@ func paddedSize(realLen, capacity int) int {
 //
 // reserve is the number of padding bytes right after the payload that the
 // caller will overwrite (AuthTagSize for an authenticated encode, else 0): the
-// bucket is sized for len(payload)+reserve, and the payload must leave that
-// much room in the layout. The reserved bytes are random until overwritten.
+// payload must leave that much room in the layout. It does not change the
+// block length, which paddedSize already sizes with room for a tag. The
+// reserved bytes are random until overwritten.
 func buildPaddedPayload(payload []byte, reserve, capacity int) ([]byte, error) {
 	if capacity <= 0 {
 		return nil, fmt.Errorf("steg: image too small to hold any payload")
@@ -402,7 +417,7 @@ func buildPaddedPayload(payload []byte, reserve, capacity int) ([]byte, error) {
 	// Layout: [4B real-length][real-payload][random padding] = paddedSize bytes,
 	// at most 4 + capacity. Container then writes:
 	// [4B container-length][data][32B HMAC].
-	out := make([]byte, paddedSize(len(payload)+reserve, capacity))
+	out := make([]byte, paddedSize(len(payload), capacity))
 	binary.LittleEndian.PutUint32(out[:4], uint32(len(payload)))
 	copy(out[4:], payload)
 	if _, err := rand.Read(out[4+len(payload):]); err != nil {

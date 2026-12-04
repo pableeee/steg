@@ -76,7 +76,7 @@ func CheckLayers(m image.Image, decoyLen, hiddenLen, bitsPerChannel, channels in
 		return fmt.Errorf("steg: hidden layer too large (%d bytes, capacity %d bytes per layer)",
 			hiddenLen, max(capacity-reserve, 0))
 	}
-	return checkLayerBuckets(paddedSize(decoyLen, capacity), paddedSize(hiddenLen+reserve, capacity))
+	return checkLayerBuckets(paddedSize(decoyLen, capacity), paddedSize(hiddenLen, capacity))
 }
 
 // checkLayerBuckets rejects a decoy whose padded block is smaller than the
@@ -94,7 +94,7 @@ func checkLayerBuckets(decoyBlock, hiddenBlock int) error {
 	}
 	return fmt.Errorf("steg: the decoy must be at least as large as the hidden payload "+
 		"(padding blocks of %d and %d bytes): use a larger decoy, at least %d bytes",
-		decoyBlock, hiddenBlock, below-3)
+		decoyBlock, hiddenBlock, below-3-AuthTagSize)
 }
 
 // encodeGrouped writes one or two layers in the grouped layout: one shared

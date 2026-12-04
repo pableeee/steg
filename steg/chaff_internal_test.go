@@ -167,8 +167,8 @@ func TestLayersBucketRule(t *testing.T) {
 		decoy, hidden int
 		ok            bool
 	}{
-		{10, 60, true}, {60, 10, true}, {10, 61, false}, {61, 124, true}, {61, 125, false},
-		{1020, 1020, true}, {509, 1020, true}, {508, 1020, false},
+		{10, 44, true}, {44, 10, true}, {10, 45, false}, {45, 108, true}, {45, 109, false},
+		{1004, 1004, true}, {493, 1004, true}, {492, 1004, false},
 		{capacity, capacity, true}, {capacity - 1, capacity, true},
 	} {
 		dl := Layer{Pass: []byte("d"), Payload: make([]byte, tc.decoy)}
@@ -184,11 +184,12 @@ func TestLayersBucketRule(t *testing.T) {
 	}
 
 	// The suggested size is the smallest that works.
-	err := CheckLayers(m, 10, 1020, 1, 3, false)
-	require.ErrorContains(t, err, "at least 509 bytes")
-	require.NoError(t, CheckLayers(m, 509, 1020, 1, 3, false))
+	err := CheckLayers(m, 10, 1004, 1, 3, false)
+	require.ErrorContains(t, err, "at least 493 bytes")
+	require.NoError(t, CheckLayers(m, 493, 1004, 1, 3, false))
 
-	// With authentication the hidden payload's bucket includes the tag.
-	require.NoError(t, CheckLayers(m, 60, 44, 1, 3, true))
-	require.ErrorContains(t, CheckLayers(m, 60, 45, 1, 3, true), "use a larger decoy")
+	// Every block has room for a sender tag, so authenticating the hidden
+	// payload does not change which decoys are accepted.
+	require.NoError(t, CheckLayers(m, 44, 44, 1, 3, true))
+	require.ErrorContains(t, CheckLayers(m, 44, 45, 1, 3, true), "use a larger decoy")
 }

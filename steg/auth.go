@@ -34,8 +34,9 @@ import (
 // else, because the recipient could have computed it too.
 
 // AuthTagSize is the length of the sender tag, in bytes. 128-bit tags are the
-// usual size for a MAC; the shorter tag keeps payloads of up to
-// MinPaddedBlock-4-AuthTagSize = 44 bytes in the smallest bucket.
+// usual size for a MAC. Every padded block is sized with room for one, tagged
+// or not (paddedSize), so payloads of up to MinPaddedBlock-4-AuthTagSize = 44
+// bytes stay in the smallest bucket.
 const AuthTagSize = 16
 
 // authInfo is the HKDF domain separator. The sender and recipient public keys
