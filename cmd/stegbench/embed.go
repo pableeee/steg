@@ -149,8 +149,9 @@ type toolPlan struct {
 // closest to rate. Bounded padding makes the block a power-of-two bucket of
 // at least steg.MinPaddedBlock bytes, or the whole capacity (CapacityBytes + 4) when the
 // bucket would not fit; so only those block sizes are reachable, and the
-// payload chosen for a bucket B is B − 4 bytes, for the full capacity
-// CapacityBytes. Ties go to the smaller block.
+// payload chosen for a bucket B is the largest it holds, B − 4 −
+// steg.AuthTagSize bytes (every block keeps room for a sender tag), for the
+// full capacity CapacityBytes. Ties go to the smaller block.
 func planTool(w, h int, rate float64) (toolPlan, error) {
 	capacity := steg.CapacityForDims(w, h, 1, 1)
 	if capacity <= 0 {
@@ -164,7 +165,7 @@ func planTool(w, h int, rate float64) (toolPlan, error) {
 	full := capacity + 4
 	var cands []toolPlan
 	for b := steg.MinPaddedBlock; b < full; b <<= 1 {
-		cands = append(cands, toolPlan{payloadLen: b - 4, block: b, effRate: eff(b)})
+		cands = append(cands, toolPlan{payloadLen: b - 4 - steg.AuthTagSize, block: b, effRate: eff(b)})
 	}
 	cands = append(cands, toolPlan{payloadLen: capacity, block: full, effRate: eff(full)})
 	best := cands[0]
@@ -228,16 +229,9 @@ type layersPlan struct {
 }
 
 // groupBlock is the padded block the grouped encoder writes for a
-// payloadLen-byte payload in a group of the given capacity: the power-of-two
-// bucket of at least steg.MinPaddedBlock bytes, or capacity + 4 when that
-// bucket does not fit the group.
+// payloadLen-byte payload in a group of the given capacity.
 func groupBlock(payloadLen, capacity int) int {
-	full := capacity + 4
-	block := steg.MinPaddedBlock
-	for block < payloadLen+4 && block < full {
-		block <<= 1
-	}
-	return min(block, full)
+	return steg.PaddedBlockSize(payloadLen, capacity)
 }
 
 // layerOpts are the -layers encoder settings: channels at 1 bit each
@@ -311,7 +305,7 @@ func planGrouped(w, h int, rate float64) (groupedPlan, error) {
 	full := capacity + 4
 	var cands []groupedPlan
 	for b := steg.MinPaddedBlock; b < full; b <<= 1 {
-		cands = append(cands, groupedPlan{payloadLen: b - 4, block: b, effRate: eff(b)})
+		cands = append(cands, groupedPlan{payloadLen: b - 4 - steg.AuthTagSize, block: b, effRate: eff(b)})
 	}
 	cands = append(cands, groupedPlan{payloadLen: capacity, block: full, effRate: eff(full)})
 	best := cands[0]

@@ -256,7 +256,7 @@ func TestPlanLayers512(t *testing.T) {
 	const w, h = 512, 512
 	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)
 	want := map[int]int{ // hidden payload -> block
-		0: 64, 60: 64, 61: 128, 252: 256, 1020: 1024, 4092: 4096, 4093: 8192,
+		0: 64, 44: 64, 45: 128, 236: 256, 1004: 1024, 4076: 4096, 4077: 8192,
 		hiddenMax: capacity + 4, capacity: capacity + 4,
 	}
 	for hidden, block := range want {
@@ -284,7 +284,7 @@ func TestPlanLayersDecoy(t *testing.T) {
 	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)
 	for _, tc := range []struct{ hidden, decoy, want int }{
 		{1020, decoyMatch, 1020}, {hiddenMax, decoyMatch, capacity},
-		{60, hiddenMax, capacity}, {60, 40, 40}, {1000, 600, 600},
+		{44, hiddenMax, capacity}, {44, 40, 40}, {1000, 600, 600},
 	} {
 		p, err := planLayers(w, h, tc.hidden, tc.decoy, 1)
 		if err != nil || p.decoyLen != tc.want {
