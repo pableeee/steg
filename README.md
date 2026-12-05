@@ -18,6 +18,7 @@
   - [Supplying the password](#supplying-the-password)
   - [Sender authentication](#sender-authentication)
   - [Decoy layer](#decoy-layer)
+- [Browser app and Chrome extension](#browser-app-and-chrome-extension)
 - [Capacity](#capacity)
 - [Performance](#performance)
 - [Security design](#security-design)
@@ -397,6 +398,57 @@ steg detect -i suspected_steg.png
 
 ---
 
+## Browser app and Chrome extension
+
+The same encoder and decoder run in the browser: the `steg` package compiled
+to WebAssembly (`cmd/stegwasm`) behind a small page (`web/`). It reads and
+writes the same images as the CLI, with the same options: deniable mode, a
+decoy, and signing or checking the sender with `ssh-ed25519` keys (a key file
+you pick, and the other side's public key pasted or fetched from GitHub). Nothing
+is uploaded: images, passwords and keys stay in the page, and the page loads
+nothing from other sites except `api.github.com` when you ask for a GitHub
+user's keys.
+
+```bash
+make web          # dist/web: serve it over HTTP, e.g. python3 -m http.server -d dist/web
+make extension    # dist/extension (unpacked) and dist/steg-extension.zip
+make web-test     # browser tests (Python, Playwright, Pillow; see cmd/stegwasm/e2e/run.sh)
+```
+
+To install the extension: `chrome://extensions` → Developer mode → Load
+unpacked → `dist/extension`. The toolbar button opens the app in a tab, and
+right-clicking an image offers **Read with steg**. The first time for each
+site, the app asks for permission to download images from it (an optional
+host permission, requested then, not at install).
+
+Things to know:
+
+- **Only images that reach you unmodified work.** A site that recompresses or
+  resizes images (most social networks, messaging apps that send "photos")
+  destroys the message; GitHub and file attachments keep the original. JPEG
+  and WebP files are refused.
+- **The image is decoded from its file, never drawn on a canvas.** A browser
+  may colour-manage or premultiply an image it draws, which changes the low
+  bits that carry the message. The app hands the file's bytes to the
+  WebAssembly module, which decodes them with Go's image packages, as the CLI
+  does.
+- **It is slower than the CLI.** Go's WebAssembly port has one thread, so the
+  parallel encoder buys nothing. Argon2id (64 MiB) runs once per password; an
+  encode with a decoy into a 1024×1536 image, including the check that the
+  result decodes, takes about a second. The work runs in a Web Worker, so the
+  page stays responsive.
+- **Every encode is checked** before you can save it: the PNG is decoded
+  again and compared with the message (and the decoy, and the sender tag),
+  as `steg encode` does.
+- **An unverified sender is shown, not hidden.** When you check the sender
+  and the tag does not match, the app still shows the message, marked as not
+  signed by any of the listed keys (the CLI needs `--allow-unverified` for
+  that).
+
+The WebAssembly module is about 7 MB (2 MB compressed).
+
+---
+
 ## Capacity
 
 The usable payload capacity depends on the image dimensions, the chosen `--channels` / `--bits-per-channel` settings and the layout. With bpp = channels × bitsPerChannel and k = ⌈128 / bpp⌉ salt pixels:
@@ -583,6 +635,8 @@ The decoder reads the salt, runs Argon2id once, and tries group 0, group 1 and t
 | `cursors` | `order.go` (pixel order: public ChaCha8 prefix for the salt, keyed suffix, public salt-keyed group partition and keyed order within a group — format-defining), `RNGCursor` (bit↔pixel mapping over a given order; reads and writes the `Pix` bytes of `*image.RGBA` / `*image.NRGBA` directly), `CursorAdapter` (byte↔bit bridge), `CipherMiddleware` (transparent encrypt/decrypt) |
 | `cipher` | AES-128 CTR stream cipher; bit- and byte-addressable keystream; seekable |
 | `steg/analysis` | Chi-square and RS steganalysis detectors (`Analyze()` returns the combined verdict `steg detect` prints); second-order SPAM features (`SPAM`) and a trained Fisher-linear-discriminant ensemble (`TrainEnsemble`, `Ensemble.Predict` / `Votes`), with a plain-Go Cholesky solver |
+| `stegweb` | The browser app's logic on bytes instead of files and flags: encode (with deniable mode, decoy and sender tag, size checks before Argon2id, and a verified PNG as the result), decode with an optional sender check, capacity |
+| `cmd/stegwasm` | WebAssembly entry point: exposes `stegweb` to JavaScript as `stegwasm.capacity/encode/decode`; `e2e/` has the browser tests |
 | `cmd/stegbench` | Steganalysis benchmark: embeds into a corpus of covers (simulated replacement and matching, or the real encoder), trains and tests the SPAM ensemble, and reports P_E with chi-square and RS flag rates |
 | `mocks` | Auto-generated gomock mocks for `Cursor` and `StreamCipherBlock` interfaces |
 | `testutil` | `MemReadWriteSeeker` in-memory helper for tests |
@@ -620,6 +674,11 @@ go test ./steg/ -run TestEncodeRoundTrip
 # Regenerate mocks (after editing cipher/cipher.go or cursors/cursor.go interfaces)
 make mocks
 
+# Build the browser app, the Chrome extension, and test both in Chromium
+make web
+make extension
+make web-test
+
 # Run benchmarks
 go test ./steg/ -bench=BenchmarkEncodeBySize -benchtime=3s -benchmem
 go test ./steg/ -bench=BenchmarkDecodeBySize -benchtime=3s -benchmem
@@ -632,17 +691,21 @@ go test ./steg/ -bench=BenchmarkDecodeBySize -benchtime=3s -benchmem
 ├── cipher/          # AES-128-CTR stream cipher
 ├── cmd/
 │   ├── steg/        # CLI entry point (Cobra)
+│   ├── stegwasm/    # WebAssembly entry point for the browser app; e2e/ browser tests
 │   ├── attack1/     # Steganalysis report over one or more images (built on steg/analysis)
 │   ├── attack4/     # Dictionary attack using the real decode path as password oracle
 │   └── stegbench/   # Steganalysis benchmark: SPAM + FLD ensemble, chi-square, RS over a cover corpus
 ├── cursors/         # Pixel order, RNGCursor, CursorAdapter, CipherMiddleware
 ├── docs/            # Technical spec, ADRs, release notes
+├── extension/       # Chrome extension: manifest and background worker (the UI is web/)
 ├── mocks/           # Auto-generated gomock mocks
 ├── sshkey/          # ssh-ed25519 keys for sender authentication (parsing, GitHub, X25519 conversion)
 ├── steg/            # Encode/decode orchestration, container framing
+├── stegweb/         # Browser app logic on bytes (encode, decode, capacity)
 │   ├── analysis/    # Chi-square, RS, SPAM features + FLD ensemble (spam.go, ensemble.go, linalg.go)
 │   └── container/
-└── testutil/        # Shared test helpers
+├── testutil/        # Shared test helpers
+└── web/             # Browser app: page, UI script, Web Worker, icons
 ```
 
 ### Continuous integration

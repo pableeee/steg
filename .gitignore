@@ -24,4 +24,6 @@ go.work
 /cmd/steg/steg
 test/*
 *.png
+!/web/icon-*.png
 /stegbench
+/dist/

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://api.github.com; img-src 'self' blob: data:; style-src 'self'; worker-src 'self'">
+<meta name="referrer" content="no-referrer">
+<title>steg</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="icon-48.png">
+</head>
+<body>
+<main>
+  <header>
+    <h1>steg</h1>
+    <p class="lede">Hide an encrypted message in a PNG, or read one. Everything runs in this page: images, passwords and keys never leave your computer.</p>
+  </header>
+
+  <nav role="tablist" aria-label="Mode">
+    <button role="tab" id="tab-decode" aria-controls="panel-decode" aria-selected="true">Read a message</button>
+    <button role="tab" id="tab-encode" aria-controls="panel-encode" aria-selected="false">Hide a message</button>
+  </nav>
+
+  <!-- Decode -->
+  <section id="panel-decode" role="tabpanel" aria-labelledby="tab-decode">
+    <div class="drop" id="dec-drop" tabindex="0">
+      <input type="file" id="dec-image" accept="image/png,image/bmp,image/tiff" hidden>
+      <img id="dec-preview" alt="" hidden>
+      <span class="drop-text" id="dec-drop-text">Drop the image here or <u>choose a file</u></span>
+    </div>
+    <p class="hint" id="dec-src" hidden></p>
+    <button type="button" id="dec-grant" class="secondary" hidden></button>
+
+    <label>Password <input type="password" id="dec-pass" autocomplete="off"></label>
+
+    <details>
+      <summary>Check who sent it <span class="opt">optional</span></summary>
+      <p class="hint">If the sender signed the message with their SSH key, you can check it. You need your own <code>ssh-ed25519</code> private key and the sender's public key.</p>
+      <label>Your SSH private key <input type="file" id="dec-key"></label>
+      <label class="pp" hidden>Key passphrase <input type="password" id="dec-key-pp" autocomplete="off"></label>
+      <fieldset class="keysrc" id="dec-senders">
+        <legend>Possible senders</legend>
+        <label><input type="radio" name="dec-ks" value="github" checked> GitHub user</label>
+        <label><input type="radio" name="dec-ks" value="paste"> Paste keys</label>
+        <input type="text" class="ks-github" placeholder="username" autocomplete="off" spellcheck="false">
+        <textarea class="ks-paste" rows="3" placeholder="ssh-ed25519 AAAA… name" hidden spellcheck="false"></textarea>
+      </fieldset>
+    </details>
+
+    <details>
+      <summary>Settings <span class="opt">only if the sender changed them</span></summary>
+      <div class="row">
+        <label>Bits per channel <input type="number" id="dec-bpc" min="1" max="8" value="1"></label>
+        <label>Channels <input type="number" id="dec-ch" min="1" max="3" value="3"></label>
+      </div>
+    </details>
+
+    <button type="button" id="dec-go" class="primary">Read</button>
+    <div class="status" id="dec-status" role="status" aria-live="polite"></div>
+    <div class="result" id="dec-result" hidden>
+      <div class="auth" id="dec-auth" hidden></div>
+      <pre id="dec-text" hidden></pre>
+      <p class="hint" id="dec-bin" hidden></p>
+      <div class="row">
+        <button type="button" id="dec-copy" class="secondary" hidden>Copy text</button>
+        <a id="dec-save" class="button secondary" download="message.bin">Save as file</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Encode -->
+  <section id="panel-encode" role="tabpanel" aria-labelledby="tab-encode" hidden>
+    <div class="drop" id="enc-drop" tabindex="0">
+      <input type="file" id="enc-image" accept="image/png,image/bmp,image/tiff" hidden>
+      <img id="enc-preview" alt="" hidden>
+      <span class="drop-text" id="enc-drop-text">Drop the cover image here or <u>choose a file</u> (PNG, BMP or TIFF)</span>
+    </div>
+    <p class="hint" id="enc-cap" hidden></p>
+
+    <fieldset class="msg" id="enc-msg">
+      <legend>Message</legend>
+      <label><input type="radio" name="enc-mk" value="text" checked> Text</label>
+      <label><input type="radio" name="enc-mk" value="file"> File</label>
+      <textarea class="mk-text" rows="4" spellcheck="false"></textarea>
+      <input type="file" class="mk-file" hidden>
+      <span class="hint size"></span>
+    </fieldset>
+
+    <div class="row">
+      <label>Password <input type="password" id="enc-pass" autocomplete="new-password"></label>
+      <label>Repeat it <input type="password" id="enc-pass2" autocomplete="new-password"></label>
+    </div>
+
+    <details id="enc-deniable-box">
+      <summary>Deniable mode and decoy <span class="opt">optional</span></summary>
+      <p class="hint">Deniable mode writes the message into half of the image and random data into the other half, so the image looks the same as one that also holds a decoy. It halves the capacity and doubles the changed pixels. A decoy is a second message under a second password, to reveal if you are forced to: nothing shows that the real one exists. The decoy must be at least as large as the message.</p>
+      <label class="check"><input type="checkbox" id="enc-deniable"> Deniable mode</label>
+      <label class="check"><input type="checkbox" id="enc-hasdecoy"> Add a decoy (turns on deniable mode)</label>
+      <div id="enc-decoy" hidden>
+        <fieldset class="msg" id="enc-decoymsg">
+          <legend>Decoy message</legend>
+          <label><input type="radio" name="enc-dk" value="text" checked> Text</label>
+          <label><input type="radio" name="enc-dk" value="file"> File</label>
+          <textarea class="mk-text" rows="3" spellcheck="false"></textarea>
+          <input type="file" class="mk-file" hidden>
+          <span class="hint size"></span>
+        </fieldset>
+        <div class="row">
+          <label>Decoy password <input type="password" id="enc-dpass" autocomplete="new-password"></label>
+          <label>Repeat it <input type="password" id="enc-dpass2" autocomplete="new-password"></label>
+        </div>
+      </div>
+    </details>
+
+    <details>
+      <summary>Sign with your SSH key <span class="opt">optional</span></summary>
+      <p class="hint">Adds a 16-byte tag that proves to the recipient, and only to them, that you sent it. Nobody else can see it is there, even with the password. Needs your <code>ssh-ed25519</code> private key and the recipient's public key.</p>
+      <label>Your SSH private key <input type="file" id="enc-key"></label>
+      <label class="pp" hidden>Key passphrase <input type="password" id="enc-key-pp" autocomplete="off"></label>
+      <fieldset class="keysrc" id="enc-recipient">
+        <legend>Recipient</legend>
+        <label><input type="radio" name="enc-ks" value="github" checked> GitHub user</label>
+        <label><input type="radio" name="enc-ks" value="paste"> Paste key</label>
+        <input type="text" class="ks-github" placeholder="username" autocomplete="off" spellcheck="false">
+        <textarea class="ks-paste" rows="2" placeholder="ssh-ed25519 AAAA… name" hidden spellcheck="false"></textarea>
+      </fieldset>
+    </details>
+
+    <details>
+      <summary>Settings <span class="opt">advanced</span></summary>
+      <p class="hint">The recipient must use the same values. More bits per channel hold more but are easier to detect.</p>
+      <div class="row">
+        <label>Bits per channel <input type="number" id="enc-bpc" min="1" max="8" value="1"></label>
+        <label>Channels <input type="number" id="enc-ch" min="1" max="3" value="3"></label>
+      </div>
+    </details>
+
+    <button type="button" id="enc-go" class="primary">Hide</button>
+    <div class="status" id="enc-status" role="status" aria-live="polite"></div>
+    <div class="result" id="enc-result" hidden>
+      <p>Done, and checked: the image decodes back to your message.</p>
+      <a id="enc-save" class="button primary" download="image.png">Save image</a>
+      <p class="hint">Send it as a file. Apps that recompress photos (WhatsApp, Instagram, most social networks, "send as photo") destroy the message.</p>
+    </div>
+  </section>
+
+  <footer>
+    <p><a href="https://github.com/pableeee/steg" target="_blank" rel="noopener noreferrer">github.com/pableeee/steg</a> · the same format as the <code>steg</code> command</p>
+  </footer>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
