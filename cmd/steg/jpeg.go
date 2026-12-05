@@ -237,6 +237,12 @@ func runCapacityJPEG(path string) error {
 	if err != nil {
 		return err
 	}
+	if c == 0 {
+		fmt.Printf("%s — WhatsApp JPEG mode (experimental): no reliable capacity.\n  %s\n"+
+			"  Some passwords may still fit up to %d bytes (one Reed-Solomon codeword); encode tells.\n",
+			filepath.Base(path), noCapacityReason, 143-stegjpeg.Overhead)
+		return nil
+	}
 	how := "after preparation (EXIF orientation, longest side <= 1280, q75 4:2:0)"
 	if jpegFlags.capacityPrep {
 		how = "as is"
@@ -248,3 +254,9 @@ func runCapacityJPEG(path string) error {
 		formatBytes(c), stegjpeg.Overhead)
 	return nil
 }
+
+// noCapacityReason explains a zero stegjpeg.Capacity: either the photo has
+// almost no texture, or the changes for even one Reed-Solomon codeword make
+// too many blocks clip to black or white.
+const noCapacityReason = "It has too little texture, or its textured areas sit next to near-black or\n" +
+	"  near-white ones and the changes would make them clip. Try another photo."

@@ -17,6 +17,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/pableeee/steg/jpegdct"
 	"golang.org/x/crypto/argon2"
@@ -53,6 +54,14 @@ var (
 	ErrNothingFound = errors.New("stegjpeg: no payload found (wrong password, no payload, or too damaged)")
 	// ErrTooSmooth means the carrier has no usable coefficients.
 	ErrTooSmooth = errors.New("stegjpeg: carrier has too few usable coefficients")
+	// ErrClipping means the changes kept pushing too many 16x16 blocks to
+	// black or white: the blocks left clipping (which the receiver skips)
+	// would erase too much of the stream. It happens on carriers whose
+	// textured areas sit next to near-black or near-white ones; every
+	// payload writes at least one whole Reed-Solomon codeword (about 1,000
+	// changes), so even a 1-byte payload can hit it.
+	ErrClipping = errors.New("stegjpeg: the changes make too many blocks clip to black or white; " +
+		"use a smaller payload or another photo (less near-black or near-white area)")
 )
 
 // PayloadTooLargeError reports a payload over the carrier's capacity.
@@ -113,20 +122,87 @@ func checkCarrier(m *jpegdct.Image) error {
 }
 
 // Capacity estimates the payload capacity in bytes of a prepared carrier.
-// The exact value depends on the password's block permutation (it typically
-// differs by a few bytes); Encode reports the exact one when a payload does
-// not fit.
+// The exact value depends on the password's block permutation; Encode
+// reports the exact one when a payload does not fit.
+//
+// The estimate is the median over capacityTrials public keys (no Argon2id),
+// because near the limits the result depends on the block order. For each
+// key the planned capacity is checked with a trial encode: if a full frame
+// makes too many blocks clip (ErrClipping), the largest whole number of
+// codewords that settles counts, 0 if not even one does.
 func Capacity(carrier *jpegdct.Image) (int, error) {
 	if err := checkCarrier(carrier); err != nil {
 		return 0, err
 	}
+	caps := make([]int, capacityTrials)
+	for i := range caps {
+		var tk keys
+		tk.blocks = subKey([]byte(capacityKeyStr), fmt.Sprintf("trial %d blocks", i))
+		tk.bytes = subKey([]byte(capacityKeyStr), fmt.Sprintf("trial %d bytes", i))
+		c, err := trialCapacity(carrier, tk)
+		if err != nil {
+			return 0, err
+		}
+		caps[i] = c
+	}
+	slices.Sort(caps)
+	return caps[len(caps)/2], nil
+}
+
+// capacityTrials is the number of public keys Capacity tries (odd, for the
+// median).
+const capacityTrials = 5
+
+// trialCapacity is Capacity under one key.
+func trialCapacity(carrier *jpegdct.Image, tk keys) (int, error) {
 	g := newWetGrid(carrier)
 	y := carrier.Components[0].Blocks
-	p, ok := choosePlan(y, g.compute(y), g, sha256.Sum256([]byte(capacityKeyStr)), -1)
-	if !ok {
+	p, ok := choosePlan(y, g.compute(y), g, tk.blocks, -1)
+	if !ok || p.capacity <= 0 {
 		return 0, nil
 	}
-	return max(p.capacity, 0), nil
+	settles := func(ncw int) (bool, error) {
+		frame := make([]byte, ncw*rsK)
+		var seed [32]byte
+		if _, err := rand.Read(frame); err != nil {
+			return false, err
+		}
+		if _, err := rand.Read(seed[:]); err != nil {
+			return false, err
+		}
+		_, _, err := embed(carrier, tk, frame, len(frame)-Overhead, seed)
+		var tooLarge *PayloadTooLargeError
+		switch {
+		case err == nil:
+			return true, nil
+		case errors.Is(err, ErrClipping), errors.Is(err, ErrTooSmooth), errors.As(err, &tooLarge):
+			return false, nil
+		}
+		return false, err
+	}
+	top := (p.capacity + Overhead) / rsK
+	if ok, err := settles(top); err != nil || ok {
+		return p.capacity, err
+	}
+	// Largest codeword count in [0, top) that settles; settling gets harder
+	// with more changes, so the outcome is (nearly) monotonic.
+	lo, hi := 0, top
+	for hi-lo > 1 {
+		mid := (lo + hi) / 2
+		ok, err := settles(mid)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	if lo == 0 {
+		return 0, nil
+	}
+	return lo*rsK - Overhead, nil
 }
 
 // EncodeInfo describes an encode.
@@ -151,33 +227,46 @@ func Encode(carrier *jpegdct.Image, payload, pass []byte) (*jpegdct.Image, Encod
 		return nil, info, err
 	}
 	k := deriveKeys(pass)
-
-	// Frame: [len ^ mask][salt][AES-GCM(payload) || tag], random padding to
-	// whole codewords.
-	salt := make([]byte, saltSize)
-	if _, err := rand.Read(salt); err != nil {
-		return nil, info, err
-	}
-	aead, err := k.gcm(salt)
+	frame, err := buildFrame(k, payload)
 	if err != nil {
 		return nil, info, err
 	}
-	var hdr [4]byte
-	binary.LittleEndian.PutUint32(hdr[:], uint32(len(payload))^k.lenMask)
-	frame := append(append(hdr[:], salt...), aead.Seal(nil, make([]byte, aead.NonceSize()), payload, hdr[:])...)
-	need := len(payload) + Overhead
-	ncw := (need + rsK - 1) / rsK
-	pad := make([]byte, ncw*rsK-len(frame))
-	if _, err := rand.Read(pad); err != nil {
-		return nil, info, err
-	}
-	frame = append(frame, pad...)
-
 	var seed [32]byte
 	if _, err := rand.Read(seed[:]); err != nil {
 		return nil, info, err
 	}
+	return embed(carrier, k, frame, len(payload), seed)
+}
 
+// buildFrame returns [len ^ mask][salt][AES-GCM(payload) || tag] with a
+// fresh random salt, padded with random bytes to whole codewords.
+func buildFrame(k keys, payload []byte) ([]byte, error) {
+	salt := make([]byte, saltSize)
+	if _, err := rand.Read(salt); err != nil {
+		return nil, err
+	}
+	aead, err := k.gcm(salt)
+	if err != nil {
+		return nil, err
+	}
+	var hdr [4]byte
+	binary.LittleEndian.PutUint32(hdr[:], uint32(len(payload))^k.lenMask)
+	frame := append(append(hdr[:], salt...), aead.Seal(nil, make([]byte, aead.NonceSize()), payload, hdr[:])...)
+	ncw := (len(payload) + Overhead + rsK - 1) / rsK
+	pad := make([]byte, ncw*rsK-len(frame))
+	if _, err := rand.Read(pad); err != nil {
+		return nil, err
+	}
+	return append(frame, pad...), nil
+}
+
+// embed writes frame (whole codewords) into a copy of carrier under k,
+// settling the wet mask; payloadLen is the plaintext length, for the
+// capacity check. Directions come from seed.
+func embed(carrier *jpegdct.Image, k keys, frame []byte, payloadLen int, seed [32]byte) (*jpegdct.Image, EncodeInfo, error) {
+	var info EncodeInfo
+	need := payloadLen + Overhead
+	ncw := len(frame) / rsK
 	stego := carrier.Clone()
 	y0 := carrier.Components[0].Blocks
 	g := newWetGrid(carrier)
@@ -201,7 +290,7 @@ func Encode(carrier *jpegdct.Image, payload, pass []byte) (*jpegdct.Image, Encod
 	var locked plan
 	for attempt := 0; ; attempt++ {
 		if attempt == maxAttempts {
-			return nil, info, errors.New("stegjpeg: the wet mask did not settle")
+			return nil, info, ErrClipping
 		}
 		// The configuration is chosen once, on the carrier's own wet mask.
 		// Later attempts keep it while the MCUs left clipping erase at most
@@ -220,10 +309,17 @@ func Encode(carrier *jpegdct.Image, payload, pass []byte) (*jpegdct.Image, Encod
 			var ok bool
 			p, ok = choosePlan(y0, wet, g, k.blocks, need)
 			if !ok {
+				if attempt > 0 {
+					// Only the blocks left clipping took the plans away.
+					return nil, info, ErrClipping
+				}
 				return nil, info, ErrTooSmooth
 			}
-			if p.capacity < len(payload) {
-				return nil, info, &PayloadTooLargeError{Size: len(payload), Capacity: max(p.capacity, 0)}
+			if p.capacity < payloadLen {
+				if attempt > 0 {
+					return nil, info, ErrClipping
+				}
+				return nil, info, &PayloadTooLargeError{Size: payloadLen, Capacity: max(p.capacity, 0)}
 			}
 			locked = p
 		}

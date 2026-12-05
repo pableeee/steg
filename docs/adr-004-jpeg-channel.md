@@ -118,13 +118,7 @@ in a v2 with a different domain string.
   as parity symbols; the GCM tag catches it.
 - **No deniable layers and no sender authentication** in v1. The CLI rejects
   `--deniable`, `--decoy-input` and `--auth-key` together with `--channel`.
-- **Detectability is unmeasured.** A separate study is running. Visible
-  features include:
-  - the 8..247 pixel range of a prepared photo;
-  - junk MCUs left clipping on purpose;
-  - ±1 changes concentrated in low-frequency luma;
-  - a stream length that follows the payload (no padding buckets: the
-    smallest L that fits is used, and only whole codewords are written).
+- **Detectability:** measured, poor; see "Detectability" below.
 - **Payload length.** The length field is XOR-masked with a password-derived
   constant. Two images under the same password therefore have masked lengths
   whose XOR is the XOR of the real lengths. Reading the stream needs the
@@ -133,6 +127,47 @@ in a v2 with a different domain string.
   consequence of the fixed Argon2id salt). That matters only to someone who
   already has the password.
 
+## Detectability
+
+Measured on the Python prototype (`proto/wa.py`), whose changes are the
+same as this package's (same slots, ±1 rule, wet-MCU rule and range
+mapping). Detector: DCTR features with an FLD ensemble, trained and tested
+on BOSSbase 1.01 (10,000 grayscale 512×512 images, 9,714 usable), mean over
+5 half/half splits by image. P_E is the detector's error rate on held-out
+images (0.5 = guessing). Controls: cover vs cover 0.500, cover vs one more
+channel pass 0.500; nsF5 at 0.1 bpnzac gives 0.206, in line with published
+DCTR results.
+
+| Payload | Changes (median) | P_E | P_E of nsF5 with as many changes |
+|---|---|---|---|
+| 1 byte | 1,014 | 0.076 | 0.071 |
+| 10% of capacity | 1,021 | 0.057 | 0.052 |
+| 25% | 2,035 | 0.011 | 0.011 |
+| 50% | 3,977 | 0.002 | 0.003 |
+| 100% | 5,044 | 0.001 | 0.004 |
+
+- **Per change, the scheme is as detectable as nsF5.** The cost is the
+  number of changes: any payload writes a whole codeword (2,040 bits, about
+  1,000 changes), RS costs 1.78×, and there is no matrix embedding.
+- **The channel does not hide it:** the recipient's copy scores the same.
+- **The ±1 random direction and the 2→3 rule are the least detectable of
+  the rules tried**, and the low-frequency band beats high frequencies.
+  The 2→3 rule leaves a simple trace (the |c|=3 : |c|=2 ratio), weaker than
+  DCTR. Writing into the first L slots of each segment costs about 0.015
+  in P_E against uniform positions.
+- **The 8..247 range mapping alone:** DCTR barely sees it (P_E 0.42), but
+  the share of pixels at the extremes separates prepared photos with P_E
+  0.19 (98% of plain photos have pixels near 0 or 255).
+- **Caveats:** idealized detector (same cover source and payload size);
+  512×512 grayscale. At 1280 px a payload is spread over about 6× more
+  coefficients; extrapolating, a short message would be near P_E 0.4
+  (not measured).
+- **Ideas, untested:** shortened codewords for short payloads (also fixes
+  the clipping failures, since every payload now writes about 1,000
+  changes); keyed random positions within a segment; syndrome coding
+  inside the RS layer; content-adaptive costs; mapping only the MCUs that
+  would clip.
+
 ## Robustness evidence
 
 - `stegjpeg/replay_test.go` adds the coefficient changes the iPhone really
@@ -140,3 +175,8 @@ in a v2 with a different domain string.
   of the same carrier, and decodes. Set `STEGJPEG_CHANNEL_DIR` to run it.
   With 20 encodes per case, all 160 decode. Results are in the README.
 - Simulated passes (`stegjpeg.Channel`) in `stegjpeg_test.go`.
+- A real send of a Go-made image (test 17: 1,500 bytes in a 1280×960 photo)
+  came back with 0.0003% of AC coefficients changed and decoded intact.
+- Carriers near the clipping limit: `stegjpeg/clipping_test.go`
+  (`STEGJPEG_CLIP_COVERS`), on the 12 BOSSbase covers where the prototype
+  refused a 1-byte payload.
