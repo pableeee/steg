@@ -213,7 +213,7 @@ func (c *rsCode) decode(r []byte, erasures []int) (int, error) {
 	// Chien search over the positions of this (possibly shortened) code.
 	var pos []int
 	for j := 0; j < n; j++ {
-		if polyEval(lambda, gfPow(-(n - 1 - j))) == 0 {
+		if polyEval(lambda, gfPow(-(n-1-j))) == 0 {
 			pos = append(pos, j)
 		}
 	}

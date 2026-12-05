@@ -1,0 +1,373 @@
+// Package stegjpeg hides an encrypted payload in the quantized luma DCT
+// coefficients of a JPEG so that it survives recompression by a messaging
+// channel; it targets WhatsApp on iPhone (resize to <= 1280 px, IJG quality
+// 75, 4:2:0). It is the Go port of the prototype in steg-channel-test
+// (proto/wa.py). Format and threat model: docs/adr-004-jpeg-channel.md.
+//
+// Experimental: the format may change, detectability has not been measured,
+// and there are no deniable layers or sender authentication.
+package stegjpeg
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+
+	"github.com/pableeee/steg/jpegdct"
+	"golang.org/x/crypto/argon2"
+)
+
+// Overhead is the frame overhead in bytes: 4 (masked length) + 16 (per-image
+// salt) + 16 (AES-GCM tag).
+const Overhead = 4 + saltSize + 16
+
+const saltSize = 16
+
+// maxAttempts bounds the sender's wet-mask settling loop; after
+// retryAttempts the MCUs that still clip are left clipping ("junk").
+const (
+	maxAttempts   = 40
+	retryAttempts = 6
+)
+
+// lockedErased is the share of stream bytes that junk MCUs may erase before
+// the sender gives up its chosen configuration.
+const lockedErased = 2 * maxErased
+
+// domain strings: changing any of them is a format break.
+const (
+	argonSaltDomain = "github.com/pableeee/steg jpeg-channel v1 argon2id"
+	hkdfInfo        = "github.com/pableeee/steg jpeg-channel v1 aead"
+	capacityKeyStr  = "github.com/pableeee/steg jpeg-channel v1 capacity estimate"
+)
+
+var (
+	// ErrNothingFound is returned by Decode when no configuration yields a
+	// payload that authenticates: wrong password, no payload, or too much
+	// damage.
+	ErrNothingFound = errors.New("stegjpeg: no payload found (wrong password, no payload, or too damaged)")
+	// ErrTooSmooth means the carrier has no usable coefficients.
+	ErrTooSmooth = errors.New("stegjpeg: carrier has too few usable coefficients")
+)
+
+// PayloadTooLargeError reports a payload over the carrier's capacity.
+type PayloadTooLargeError struct{ Size, Capacity int }
+
+func (e *PayloadTooLargeError) Error() string {
+	return fmt.Sprintf("stegjpeg: payload of %d bytes exceeds the carrier's capacity of %d bytes", e.Size, e.Capacity)
+}
+
+// keys are the password-derived keys.
+type keys struct {
+	blocks, bytes [32]byte // block and stream-byte permutations
+	aead          []byte   // HKDF input for the per-image AEAD key
+	lenMask       uint32
+}
+
+// deriveKeys runs Argon2id (the parameters of steg/steg.go) on pass with a
+// fixed salt: the layout must be computable from the password alone, since a
+// public per-image salt would need a public, checkable error-correcting
+// code to survive the channel (ADR-004). The per-image random salt inside the
+// frame makes the AEAD key unique per image.
+func deriveKeys(pass []byte) keys {
+	s := sha256.Sum256([]byte(argonSaltDomain))
+	out := argon2.IDKey(pass, s[:16], 2, 64*1024, 4, 68)
+	return keys{
+		blocks:  subKey(out[:32], "blocks"),
+		bytes:   subKey(out[:32], "bytes"),
+		aead:    out[32:64],
+		lenMask: binary.LittleEndian.Uint32(out[64:68]),
+	}
+}
+
+func (k keys) gcm(salt []byte) (cipher.AEAD, error) {
+	key, err := hkdf.Key(sha256.New, k.aead, salt, hkdfInfo, 32)
+	if err != nil {
+		return nil, err
+	}
+	b, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(b)
+}
+
+// checkCarrier accepts 1-component images and 3-component images whose
+// first component has the largest sampling factors.
+func checkCarrier(m *jpegdct.Image) error {
+	if err := m.Validate(); err != nil {
+		return err
+	}
+	y := &m.Components[0]
+	for _, c := range m.Components[1:] {
+		if c.H > y.H || c.V > y.V || y.H%c.H != 0 || y.V%c.V != 0 {
+			return fmt.Errorf("stegjpeg: unsupported sampling: luma %dx%d, chroma %dx%d", y.H, y.V, c.H, c.V)
+		}
+	}
+	return nil
+}
+
+// Capacity estimates the payload capacity in bytes of a prepared carrier.
+// The exact value depends on the password's block permutation (it typically
+// differs by a few bytes); Encode reports the exact one when a payload does
+// not fit.
+func Capacity(carrier *jpegdct.Image) (int, error) {
+	if err := checkCarrier(carrier); err != nil {
+		return 0, err
+	}
+	g := newWetGrid(carrier)
+	y := carrier.Components[0].Blocks
+	p, ok := choosePlan(y, g.compute(y), g, sha256.Sum256([]byte(capacityKeyStr)), -1)
+	if !ok {
+		return 0, nil
+	}
+	return max(p.capacity, 0), nil
+}
+
+// EncodeInfo describes an encode.
+type EncodeInfo struct {
+	Seg, L    int // segment size in blocks, bits per segment
+	Codewords int
+	Capacity  int // capacity of the chosen configuration
+	Changed   int // coefficients changed
+	LostBits  int // stream bits past a segment's usable count
+	WetMCUs   int // MCUs skipped (including junk)
+	JunkMCUs  int // MCUs left clipping on purpose
+	MCUs      int
+	Attempts  int
+}
+
+// Encode hides payload in a prepared carrier (see Prepare) under pass and
+// returns the stego image; the carrier is not modified. It fails before
+// changing anything if the payload does not fit.
+func Encode(carrier *jpegdct.Image, payload, pass []byte) (*jpegdct.Image, EncodeInfo, error) {
+	var info EncodeInfo
+	if err := checkCarrier(carrier); err != nil {
+		return nil, info, err
+	}
+	k := deriveKeys(pass)
+
+	// Frame: [len ^ mask][salt][AES-GCM(payload) || tag], random padding to
+	// whole codewords.
+	salt := make([]byte, saltSize)
+	if _, err := rand.Read(salt); err != nil {
+		return nil, info, err
+	}
+	aead, err := k.gcm(salt)
+	if err != nil {
+		return nil, info, err
+	}
+	var hdr [4]byte
+	binary.LittleEndian.PutUint32(hdr[:], uint32(len(payload))^k.lenMask)
+	frame := append(append(hdr[:], salt...), aead.Seal(nil, make([]byte, aead.NonceSize()), payload, hdr[:])...)
+	need := len(payload) + Overhead
+	ncw := (need + rsK - 1) / rsK
+	pad := make([]byte, ncw*rsK-len(frame))
+	if _, err := rand.Read(pad); err != nil {
+		return nil, info, err
+	}
+	frame = append(frame, pad...)
+
+	var seed [32]byte
+	if _, err := rand.Read(seed[:]); err != nil {
+		return nil, info, err
+	}
+
+	stego := carrier.Clone()
+	y0 := carrier.Components[0].Blocks
+	g := newWetGrid(carrier)
+	wet := g.compute(y0)
+	trouble := make([]bool, len(wet))
+	junk := map[int][]jpegdct.Block{} // MCU -> its luma blocks, left clipping
+	bw, bh := carrier.Components[0].BlocksW, carrier.Components[0].BlocksH
+	mcuBlocks := func(i int) []int {
+		my, mx := i/g.mw, i%g.mw
+		var out []int
+		for j := 0; j < 4; j++ {
+			by, bx := 2*my+j/2, 2*mx+j%2
+			if by < bh && bx < bw {
+				out = append(out, by*bw+bx)
+			}
+		}
+		return out
+	}
+
+	order := blockOrder(len(y0), k.blocks)
+	var locked plan
+	for attempt := 0; ; attempt++ {
+		if attempt == maxAttempts {
+			return nil, info, errors.New("stegjpeg: the wet mask did not settle")
+		}
+		// The configuration is chosen once, on the carrier's own wet mask.
+		// Later attempts keep it while the MCUs left clipping erase at most
+		// lockedErased of the stream: its codeword count does not depend on
+		// the mask, and re-choosing could drop a whole codeword of capacity
+		// for a few junk MCUs.
+		var p plan
+		if attempt > 0 {
+			segs := truncate(segments(y0, order, wet, g, locked.seg), locked.L)
+			if erasedShare(segs, locked.L) <= lockedErased {
+				p = locked
+				p.segs = segs
+			}
+		}
+		if p.segs == nil {
+			var ok bool
+			p, ok = choosePlan(y0, wet, g, k.blocks, need)
+			if !ok {
+				return nil, info, ErrTooSmooth
+			}
+			if p.capacity < len(payload) {
+				return nil, info, &PayloadTooLargeError{Size: len(payload), Capacity: max(p.capacity, 0)}
+			}
+			locked = p
+		}
+		cw := codewordLayout(streamBytes(len(p.segs), p.L), k.bytes)
+		y, st := embedFrame(y0, p, cw, frame, g, newDirections(seed, attempt), trouble, attempt)
+		for mcu, blks := range junk {
+			for i, bi := range mcuBlocks(mcu) {
+				y[bi] = blks[i]
+			}
+		}
+		now := g.compute(y)
+		settled := true
+		var fresh []int
+		for i := range now {
+			if now[i] != wet[i] {
+				settled = false
+			}
+			if now[i] && !wet[i] {
+				fresh = append(fresh, i)
+			}
+		}
+		info = EncodeInfo{Seg: p.seg, L: p.L, Codewords: ncw, Capacity: p.capacity, Changed: st.changed,
+			LostBits: st.lost, JunkMCUs: len(junk), MCUs: len(wet), Attempts: attempt + 1}
+		if settled {
+			info.WetMCUs = countTrue(wet)
+			stego.Components[0].Blocks = y
+			return stego, info, nil
+		}
+		if len(fresh) == 0 {
+			// A wet MCU turned dry. Wet MCUs are never written and junk
+			// MCUs get their clipping blocks back, and the test reads only
+			// an MCU's own blocks, so this cannot happen.
+			return nil, info, errors.New("stegjpeg: internal error: a wet MCU turned dry")
+		}
+		for _, i := range fresh {
+			if attempt < retryAttempts {
+				trouble[i] = true
+				continue
+			}
+			var blks []jpegdct.Block
+			for _, bi := range mcuBlocks(i) {
+				blks = append(blks, y[bi])
+			}
+			junk[i] = blks
+			wet[i] = true
+		}
+	}
+}
+
+// DecodeInfo describes a successful decode.
+type DecodeInfo struct {
+	Seg, L    int
+	Codewords int
+	// MaxBudget is the largest Reed-Solomon budget used by a codeword
+	// (erasures + 2*errors), out of NSym.
+	MaxBudget int
+	Erasures  int // total erased bytes
+	Errors    int // total corrected byte errors
+}
+
+// NSym is the Reed-Solomon parity per codeword: the budget DecodeInfo
+// reports against.
+const NSym = nsym
+
+// Decode extracts the payload hidden by Encode under pass. It tries every
+// (segment size, bits per segment) configuration; only an authenticated
+// payload is returned.
+func Decode(m *jpegdct.Image, pass []byte) ([]byte, DecodeInfo, error) {
+	if err := checkCarrier(m); err != nil {
+		return nil, DecodeInfo{}, err
+	}
+	k := deriveKeys(pass)
+	y := m.Components[0].Blocks
+	g := newWetGrid(m)
+	wet := g.compute(y)
+	order := blockOrder(len(y), k.blocks)
+	rs := newRS(nsym)
+	for _, seg := range segSizes {
+		full := segments(y, order, wet, g, seg)
+		for _, L := range bitBudgets {
+			p := plan{seg: seg, L: L, segs: truncate(full, L)}
+			nbytes := streamBytes(len(p.segs), L)
+			if nbytes < rsN {
+				continue
+			}
+			cw := codewordLayout(nbytes, k.bytes)
+			info := DecodeInfo{Seg: seg, L: L}
+			readCW := func(c int) ([]byte, bool) {
+				word, era := readCodeword(y, p, cw[c])
+				if len(era) > nsym {
+					return nil, false
+				}
+				nerr, err := rs.decode(word, era)
+				if err != nil {
+					return nil, false
+				}
+				info.MaxBudget = max(info.MaxBudget, len(era)+2*nerr)
+				info.Erasures += len(era)
+				info.Errors += nerr
+				return word[:rsK], true
+			}
+			first, ok := readCW(0)
+			if !ok {
+				continue
+			}
+			n := int(binary.LittleEndian.Uint32(first[:4]) ^ k.lenMask)
+			if n < 0 || n > len(cw)*rsK {
+				continue
+			}
+			ncw := (n + Overhead + rsK - 1) / rsK
+			if ncw > len(cw) {
+				continue
+			}
+			frame := first
+			for c := 1; c < ncw && ok; c++ {
+				var w []byte
+				w, ok = readCW(c)
+				frame = append(frame, w...)
+			}
+			if !ok {
+				continue
+			}
+			aead, err := k.gcm(frame[4 : 4+saltSize])
+			if err != nil {
+				return nil, DecodeInfo{}, err
+			}
+			ct := frame[4+saltSize : 4+saltSize+n+16]
+			pt, err := aead.Open(nil, make([]byte, aead.NonceSize()), ct, frame[:4])
+			if err != nil {
+				continue
+			}
+			info.Codewords = ncw
+			return pt, info, nil
+		}
+	}
+	return nil, DecodeInfo{}, ErrNothingFound
+}
+
+func countTrue(b []bool) int {
+	n := 0
+	for _, x := range b {
+		if x {
+			n++
+		}
+	}
+	return n
+}
