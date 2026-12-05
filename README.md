@@ -18,6 +18,7 @@
   - [Supplying the password](#supplying-the-password)
   - [Sender authentication](#sender-authentication)
   - [Decoy layer](#decoy-layer)
+  - [JPEG mode for WhatsApp (experimental)](#jpeg-mode-for-whatsapp-experimental)
 - [Capacity](#capacity)
 - [Performance](#performance)
 - [Security design](#security-design)
@@ -394,6 +395,36 @@ steg capacity -i photo.png
 steg detect -i photo.png
 steg detect -i suspected_steg.png
 ```
+
+### JPEG mode for WhatsApp (experimental)
+
+WhatsApp re-encodes every photo, which destroys a PNG payload.
+`--channel whatsapp` writes a JPEG instead, with the payload in low-frequency
+luma DCT coefficients and Reed-Solomon (255, 143) error correction, so that it
+survives the iPhone recipe (≤ 1280 px, quality 75, 4:2:0).
+
+```bash
+steg capacity -i photo.jpg                                    # JPEG input: JPEG mode estimate
+steg encode --channel whatsapp -i photo.jpg -f msg.txt -o send.jpg
+# send send.jpg as a photo; on the other side:
+steg decode -i received.jpeg -o msg.txt                       # a JPEG input is read in this mode
+```
+
+- **The input is prepared first.** The EXIF orientation is applied, the
+  photo is scaled to ≤ 1280 px, pixel values are mapped to 8..247, and it is
+  encoded at quality 75 with one simulated channel pass.
+- **`--prepared` skips preparation.** It reuses a JPEG that was already
+  prepared.
+- **Capacity is small.** About 250 bytes for a dark night photo, roughly
+  1-4 KB for typical photos (up to 3968 bytes at 1280 px).
+- **What it does not have.** No deniable layers and no sender
+  authentication. Its detectability has not been measured.
+- **Tested against the real channel.** The coefficient changes the iPhone
+  made on 8 real sends, replayed on new encodes, decode 160 of 160 times
+  (`stegjpeg/replay_test.go`).
+
+Format, threat model and the reason there is no public salt:
+[`docs/adr-004-jpeg-channel.md`](docs/adr-004-jpeg-channel.md).
 
 ---
 
