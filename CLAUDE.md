@@ -50,7 +50,8 @@ Internally a container location is a `stream{order, start}` (`steg.go`): `fullSt
         CursorAdapter (Cursor → io.ReadWriteSeeker)
                 ↓
         buildPaddedPayload → [4B real-length][real-payload][random padding], paddedSize bytes:
-        max(MinPaddedBlock = 64, nextPowerOfTwo(4 + len)), or capacity + 4 (full fill) if that bucket does not fit
+        max(MinPaddedBlock = 64, nextPowerOfTwo(4 + len + AuthTagSize)), or capacity + 4 (full fill) if that bucket does not fit;
+        every block keeps room for a sender tag, tagged or not, so the block length never reveals a tag
                 ↓
         container.WritePayload → [encrypted container-length][encrypted padded block][encrypted HMAC-SHA256(macKey)]
         (stream ends after the tag; later pixels keep their original values)

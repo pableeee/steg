@@ -27,16 +27,16 @@ func TestPaddedSize(t *testing.T) {
 	}{
 		{"empty", 0, big, 64},
 		{"one_byte", 1, big, 64},
-		{"last_in_min_bucket", 60, big, 64}, // 4 + 60 = 64
-		{"first_over_min_bucket", 61, big, 128},
+		{"last_in_min_bucket", 44, big, 64}, // 4 + 44 + 16 (tag room) = 64
+		{"first_over_min_bucket", 45, big, 128},
 		{"tiny", 100, big, 128},
-		{"exact_4096", 4092, big, 4096}, // 4 + 4092 = 4096
-		{"just_over_4096", 4093, big, 8192},
-		{"exact_8192", 8188, big, 8192}, // 4 + 8188 = 8192
-		{"just_over_8192", 8189, big, 16384},
-		{"exact_2^20", 1<<20 - 4, big, 1 << 20},
-		{"just_over_2^20", 1<<20 - 3, big, 1 << 21},
-		{"exact_2^30", 1<<30 - 4, big, 1 << 30},
+		{"exact_4096", 4076, big, 4096}, // 4 + 4076 + 16 = 4096
+		{"just_over_4096", 4077, big, 8192},
+		{"exact_8192", 8172, big, 8192}, // 4 + 8172 + 16 = 8192
+		{"just_over_8192", 8173, big, 16384},
+		{"exact_2^20", 1<<20 - 20, big, 1 << 20},
+		{"just_over_2^20", 1<<20 - 19, big, 1 << 21},
+		{"exact_2^30", 1<<30 - 20, big, 1 << 30},
 		{"exact_2^30_at_capacity", 1<<30 - 4, 1<<30 - 4, 1 << 30}, // bucket == capacity + 4
 
 		// Bucket larger than capacity + 4: full fill.
@@ -54,8 +54,8 @@ func TestPaddedSize(t *testing.T) {
 		// Small carrier above the floor: buckets until one no longer fits.
 		{"small_carrier_empty", 0, 881, 64},
 		{"small_carrier_payload", 100, 881, 128},
-		{"small_carrier_last_bucket", 508, 881, 512},
-		{"small_carrier_over_last_bucket", 509, 881, 885}, // bucket 1024 > 885
+		{"small_carrier_last_bucket", 492, 881, 512},
+		{"small_carrier_over_last_bucket", 493, 881, 885}, // bucket 1024 > 885
 		{"small_carrier_at_capacity", 881, 881, 885},
 
 		// Payload equal to capacity: full fill.
@@ -84,7 +84,7 @@ func TestPaddedSizeProperties(t *testing.T) {
 				require.GreaterOrEqual(t, got, MinPaddedBlock)
 				require.Zero(t, got&(got-1), "capacity %d realLen %d: %d is not a power of two", capacity, realLen, got)
 				if got > MinPaddedBlock {
-					require.Greater(t, realLen+4, got/2, "bucket is not the smallest that fits")
+					require.Greater(t, realLen+4+AuthTagSize, got/2, "bucket is not the smallest that fits")
 				}
 			}
 		}

@@ -271,6 +271,11 @@ before (commit without chaff) and after. P_E, decoy only vs decoy + hidden:
 
     stegbench -dir BOSSbase_1.01 -n 3000 -workers 16 -layers -features spam,group,decoy -hidden 60,252,1020,4092,max
 
+(Measured with hidden sizes 60, 252, 1020 and 4092 bytes, the largest
+payloads of the 64-, 256-, 1024- and 4096-byte blocks at the time. Since
+every block keeps room for a sender tag (ADR-003, 2026-12-04), the same
+blocks hold 44, 236, 1004 and 4076 bytes, the current `-hidden` default.)
+
 With chaff every attacker is at guessing for every size (std over splits up
 to 0.013): the two classes write the same amount of statistically identical
 data in both groups, so there is nothing left to compare.
@@ -308,6 +313,8 @@ over the five hidden sizes (60, 252, 1020, 4092 bytes, whole group):
 | 3 ch, parallel | 0.496 – 0.502 | 0.493 – 0.510 | 0.485 – 0.501 |
 
     stegbench -dir BOSSbase_1.01 -n 3000 -workers 16 -layers -features spam,group,decoy -hidden 60,252,1020,4092,max [-layer-channels 3] [-parallel]
+
+(Same blocks as above; today `-hidden 44,236,1004,4076,max`.)
 
 All 60 cells are within the control's own spread of guessing (std over
 splits up to 0.013). The two farthest, 0.512 and 0.485, are the same attacker

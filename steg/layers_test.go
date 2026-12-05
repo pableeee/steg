@@ -32,7 +32,7 @@ var anyDecoders = []struct {
 func TestEncodeLayersRoundTrip(t *testing.T) {
 	for _, c := range []struct{ bpc, ch int }{{1, 3}, {1, 1}, {2, 2}, {8, 3}} {
 		capacity := steg.DeniableCapacityForDims(256, 256, c.bpc, c.ch)
-		for _, sizes := range [][2]int{{24, 16}, {5000, 16}, {16, 60}, {capacity, 0}, {capacity, capacity}} {
+		for _, sizes := range [][2]int{{24, 16}, {5000, 16}, {16, 44}, {capacity, 0}, {capacity, capacity}} {
 			if sizes[0] > capacity || sizes[1] > capacity {
 				continue
 			}
