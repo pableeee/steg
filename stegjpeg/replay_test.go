@@ -23,7 +23,9 @@ import (
 // tests); when one is missing the sent file itself is used as the carrier
 // (it is already channel-prepared, but holds the prototype's payload, which
 // the new encode overwrites only partly). Nothing from that folder is
-// committed. STEGJPEG_REPLAY_TRIALS sets the encodes per case (default 2).
+// committed. Payloads: 1 byte, the largest of each short codeword bucket,
+// and the size of the real message. STEGJPEG_REPLAY_TRIALS sets the encodes
+// per case and size (default 2), each under its own password.
 
 type replayCase struct {
 	name, carrier, sent, received, message string
@@ -102,29 +104,41 @@ func TestReplayRealChannel(t *testing.T) {
 			}
 			carrier := readJPEG(t, carrierPath)
 			sent, received := readJPEG(t, sentPath), readJPEG(t, recvPath)
-			size := 200
+			msgSize := 200
 			if tc.message != "" {
 				if msg, err := os.ReadFile(filepath.Join(dir, tc.message)); err == nil {
-					size = len(msg)
+					msgSize = len(msg)
 				}
 			}
-			payload := make([]byte, size)
-			rand.Read(payload)
-			pass := []byte("replay-" + tc.name)
-			for trial := 0; trial < trials; trial++ {
-				stego, info, err := Encode(carrier, payload, pass)
-				if err != nil {
-					t.Fatalf("encode: %v", err)
+			// 1 byte, the largest payload of each short bucket above the
+			// smallest, and the real message (full codewords).
+			sizes := []int{1}
+			for _, sh := range shortShapes[1:] {
+				sizes = append(sizes, sh.k-Overhead)
+			}
+			sizes = append(sizes, msgSize)
+			for _, size := range sizes {
+				payload := make([]byte, size)
+				rand.Read(payload)
+				for trial := 0; trial < trials; trial++ {
+					// A password per trial, so that the block and byte
+					// permutations (where the channel's changes land) vary.
+					pass := []byte("replay-" + tc.name + "-" + strconv.Itoa(trial))
+					stego, info, err := Encode(carrier, payload, pass)
+					if err != nil {
+						t.Errorf("case %s trial %d: %d bytes: encode: %v", tc.name, trial, size, err)
+						continue
+					}
+					got, dinfo, err := Decode(replayDeltas(t, stego, sent, received), pass)
+					if err != nil || !bytes.Equal(got, payload) {
+						t.Errorf("case %s trial %d%s: %d bytes, seg %d L %d, codeword (%d+%d): not decoded (%v)",
+							tc.name, trial, note, size, info.Seg, info.L, info.K, info.Parity, err)
+						continue
+					}
+					t.Logf("case %s trial %d%s: %d of %d bytes, seg %d L %d, junk %d, %d changes: decoded, RS budget max %d of %d (%d erasures, %d errors over %d codewords of %d+%d)",
+						tc.name, trial, note, size, info.Capacity, info.Seg, info.L, info.JunkMCUs, info.Changed,
+						dinfo.MaxBudget, dinfo.Parity, dinfo.Erasures, dinfo.Errors, dinfo.Codewords, dinfo.K, dinfo.Parity)
 				}
-				got, dinfo, err := Decode(replayDeltas(t, stego, sent, received), pass)
-				if err != nil || !bytes.Equal(got, payload) {
-					t.Errorf("case %s trial %d%s: %d bytes, seg %d L %d: not decoded (%v)",
-						tc.name, trial, note, size, info.Seg, info.L, err)
-					continue
-				}
-				t.Logf("case %s trial %d%s: %d of %d bytes, seg %d L %d, junk %d: decoded, RS budget max %d of %d (%d erasures, %d errors over %d codewords)",
-					tc.name, trial, note, size, info.Capacity, info.Seg, info.L, info.JunkMCUs,
-					dinfo.MaxBudget, NSym, dinfo.Erasures, dinfo.Errors, dinfo.Codewords)
 			}
 		})
 	}

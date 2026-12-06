@@ -148,9 +148,10 @@ func runEncodeJPEG() error {
 	if err := writeVerifiedJPEG(encoderFlags.outputImage, stego, pass, payload); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "wrote %s: %dx%d, %d of %d bytes used (segments of %d blocks, %d bits each; %d codewords; %d of %d MCUs skipped)\n",
+	fmt.Fprintf(os.Stderr, "wrote %s: %dx%d, %d of %d bytes used (segments of %d blocks, %d bits each; "+
+		"%d codewords of %d+%d bytes; %d coefficients changed; %d of %d MCUs skipped)\n",
 		encoderFlags.outputImage, stego.Width, stego.Height, len(payload), info.Capacity, info.Seg, info.L,
-		info.Codewords, info.WetMCUs, info.MCUs)
+		info.Codewords, info.K, info.Parity, info.Changed, info.WetMCUs, info.MCUs)
 	return nil
 }
 
@@ -239,8 +240,8 @@ func runCapacityJPEG(path string) error {
 	}
 	if c == 0 {
 		fmt.Printf("%s — WhatsApp JPEG mode (experimental): no reliable capacity.\n  %s\n"+
-			"  Some passwords may still fit up to %d bytes (one Reed-Solomon codeword); encode tells.\n",
-			filepath.Base(path), noCapacityReason, 143-stegjpeg.Overhead)
+			"  Some passwords may still fit a short message; encode tells.\n",
+			filepath.Base(path), noCapacityReason)
 		return nil
 	}
 	how := "after preparation (EXIF orientation, longest side <= 1280, q75 4:2:0)"
@@ -256,7 +257,7 @@ func runCapacityJPEG(path string) error {
 }
 
 // noCapacityReason explains a zero stegjpeg.Capacity: either the photo has
-// almost no texture, or the changes for even one Reed-Solomon codeword make
-// too many blocks clip to black or white.
+// almost no texture, or the changes for even the smallest Reed-Solomon
+// codeword make too many blocks clip to black or white.
 const noCapacityReason = "It has too little texture, or its textured areas sit next to near-black or\n" +
 	"  near-white ones and the changes would make them clip. Try another photo."

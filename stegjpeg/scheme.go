@@ -13,9 +13,9 @@ import (
 // Scheme constants (format; see docs/adr-004-jpeg-channel.md).
 const (
 	band      = 4          // slots: luma AC coefficients with 0 < u+v <= band
-	nsym      = 112        // Reed-Solomon parity bytes per codeword
-	rsN       = 255        // codeword length
-	rsK       = rsN - nsym // data bytes per codeword
+	nsym      = 112        // Reed-Solomon parity bytes per full codeword
+	rsN       = 255        // full codeword length
+	rsK       = rsN - nsym // data bytes per full codeword
 	minAbs    = 2          // a coefficient is usable when |c| >= minAbs
 	maxErased = 0.06       // share of stream bytes a segment shortfall may erase
 )
@@ -119,36 +119,105 @@ func erasedShare(segs [][]int32, L int) float64 {
 	return float64(bad) / float64(nbytes)
 }
 
-// capacityFor is the payload capacity in bytes of nseg segments of L bits.
-func capacityFor(nseg, L int) int {
-	return streamBytes(nseg, L)/rsN*rsK - Overhead
+// cwShape is a Reed-Solomon codeword size: k data bytes and p parity bytes.
+// A codeword shorter than 255 is a shortened code: its 255-k-p leading
+// zeros are known to both sides and never written.
+type cwShape struct{ k, p int }
+
+func (s cwShape) n() int { return s.k + s.p }
+
+var fullShape = cwShape{rsK, nsym}
+
+// Short codewords. A frame of at most shortK[len-1] bytes is written as one
+// shortened codeword: the smallest bucket that holds it, padded with random
+// bytes. Longer frames use full (255, 143) codewords. The parity is
+// proportional to the data (ratio 112/143, as in the full code), with a
+// floor; see ADR-004 for the replay data behind the floor.
+var (
+	shortK      = []int{40, 64, 96, 120}
+	parityFloor = 40
+	shortShapes = makeShortShapes(shortK, parityFloor)
+)
+
+// parityFor is the parity of a short codeword of k data bytes:
+// max(floor, ceil(k * 112/143)).
+func parityFor(k, floor int) int {
+	return max(floor, (k*nsym+rsK-1)/rsK)
 }
 
-// codewordLayout returns, per codeword, the stream byte positions of its 255
-// bytes: a keyed permutation of the stream bytes, cut into codewords.
-func codewordLayout(nbytes int, key [32]byte) [][]int {
-	perm := blockOrder(nbytes, key)
-	ncw := nbytes / rsN
-	cw := make([][]int, ncw)
+func makeShortShapes(ks []int, floor int) []cwShape {
+	out := make([]cwShape, len(ks))
+	for i, k := range ks {
+		out[i] = cwShape{k, parityFor(k, floor)}
+	}
+	return out
+}
+
+// frameShape returns the codeword shape and count for a frame of frameLen
+// bytes (payload + Overhead): one short codeword of the smallest bucket that
+// holds it, else whole full codewords.
+func frameShape(frameLen int) (cwShape, int) {
+	for _, s := range shortShapes {
+		if frameLen <= s.k {
+			return s, 1
+		}
+	}
+	return fullShape, (frameLen + rsK - 1) / rsK
+}
+
+// capacityFor is the payload capacity in bytes of nseg segments of L bits:
+// whole full codewords if the stream holds one, else the largest short
+// codeword that fits. It is <= 0 when not even the smallest fits.
+func capacityFor(nseg, L int) int {
+	nbytes := streamBytes(nseg, L)
+	if nbytes >= rsN {
+		return nbytes/rsN*rsK - Overhead
+	}
+	c := -Overhead
+	for _, s := range shortShapes {
+		if s.n() <= nbytes {
+			c = s.k - Overhead
+		}
+	}
+	return c
+}
+
+// streamPerm is the keyed permutation of the stream bytes; codewords take
+// consecutive runs of it (cutCodewords).
+func streamPerm(nbytes int, key [32]byte) []uint32 {
+	return blockOrder(nbytes, key)
+}
+
+// cutCodewords cuts perm into as many codewords of n bytes as fit and
+// returns, per codeword, its stream byte positions.
+func cutCodewords(perm []uint32, n int) [][]int {
+	cw := make([][]int, len(perm)/n)
 	for c := range cw {
-		cw[c] = make([]int, rsN)
+		cw[c] = make([]int, n)
 		for i := range cw[c] {
-			cw[c][i] = int(perm[c*rsN+i])
+			cw[c][i] = int(perm[c*n+i])
 		}
 	}
 	return cw
+}
+
+// codewordLayout returns, per codeword of n bytes, its stream byte
+// positions: a keyed permutation of the stream bytes, cut into codewords.
+func codewordLayout(nbytes int, key [32]byte, n int) [][]int {
+	return cutCodewords(streamPerm(nbytes, key), n)
 }
 
 // plan is a chosen (segment size, bits per segment) with its segments.
 type plan struct {
 	seg, L   int
 	segs     [][]int32
-	capacity int
+	capacity int // payload bytes
+	nbytes   int // stream bytes
 }
 
 // choosePlan picks among the configurations whose segment shortfall erases
-// at most maxErased of the stream. With need >= 0 (frame bytes to fit): the
-// smallest L whose capacity holds it, ties to the larger capacity (a
+// at most maxErased of the stream. With need >= 0 (stream bytes the frame's
+// codewords take): the smallest L whose stream holds them, ties to the larger capacity (a
 // wet-mask disagreement costs up to L bits). Otherwise, or if none fits, the
 // largest capacity. ok is false when no configuration qualifies.
 func choosePlan(blocks []jpegdct.Block, wet []bool, g *wetGrid, blocksKey [32]byte, need int) (plan, bool) {
@@ -160,7 +229,7 @@ func choosePlan(blocks []jpegdct.Block, wet []bool, g *wetGrid, blocksKey [32]by
 			segs := truncate(full, L)
 			c := capacityFor(len(segs), L)
 			if c > 0 && erasedShare(segs, L) <= maxErased {
-				cands = append(cands, plan{seg: seg, L: L, segs: segs, capacity: c})
+				cands = append(cands, plan{seg: seg, L: L, segs: segs, capacity: c, nbytes: streamBytes(len(segs), L)})
 			}
 		}
 	}
@@ -170,7 +239,7 @@ func choosePlan(blocks []jpegdct.Block, wet []bool, g *wetGrid, blocksKey [32]by
 	best := -1
 	if need >= 0 {
 		for i, c := range cands {
-			if c.capacity < need {
+			if c.nbytes < need {
 				continue
 			}
 			if best < 0 || c.L < cands[best].L || (c.L == cands[best].L && c.capacity > cands[best].capacity) {
@@ -213,17 +282,17 @@ func newDirections(seed [32]byte, attempt int) *directions {
 	return &directions{main: rand.NewChaCha8(seed), retry: rand.NewChaCha8(rs)}
 }
 
-// embedFrame writes the RS-coded frame (ncw*rsK bytes) into a copy of y0
-// along plan p and codeword layout cw. In MCUs marked trouble the direction
+// embedFrame writes the RS-coded frame (whole codewords of shape sh) into a
+// copy of y0 along plan p and codeword layout cw. In MCUs marked trouble the direction
 // is redrawn: always -1 (towards smaller |c|) on attempt 1, random after.
-func embedFrame(y0 []jpegdct.Block, p plan, cw [][]int, frame []byte, g *wetGrid,
+func embedFrame(y0 []jpegdct.Block, p plan, sh cwShape, cw [][]int, frame []byte, g *wetGrid,
 	dirs *directions, trouble []bool, attempt int) ([]jpegdct.Block, embedStats) {
 	y := append([]jpegdct.Block(nil), y0...)
-	rs := newRS(nsym)
+	rs := newRS(sh.p)
 	var st embedStats
-	ncw := len(frame) / rsK
+	ncw := len(frame) / sh.k
 	for c := 0; c < ncw; c++ {
-		code := rs.encode(frame[c*rsK : (c+1)*rsK])
+		code := rs.encode(frame[c*sh.k : (c+1)*sh.k])
 		for i, pos := range cw[c] {
 			for bit := 0; bit < 8; bit++ {
 				b := pos*8 + bit
@@ -272,10 +341,10 @@ func embedFrame(y0 []jpegdct.Block, p plan, cw [][]int, frame []byte, g *wetGrid
 	return y, st
 }
 
-// readCodeword reads codeword c along plan p from luma blocks y, returning
-// the word and its erased byte positions.
+// readCodeword reads the codeword at stream byte positions pos along plan p
+// from luma blocks y, returning the word and its erased byte positions.
 func readCodeword(y []jpegdct.Block, p plan, pos []int) ([]byte, []int) {
-	word := make([]byte, rsN)
+	word := make([]byte, len(pos))
 	var era []int
 	for i, q := range pos {
 		for bit := 0; bit < 8; bit++ {

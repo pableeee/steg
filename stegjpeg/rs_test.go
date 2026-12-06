@@ -34,7 +34,11 @@ func corrupt(r *rand.Rand, cw []byte, nErr, nEra int) (erasures []int) {
 // is corrected, for the full (255, 143) code and shortened codes.
 func TestRSWithinBound(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
-	for _, tc := range []struct{ k, nsym int }{{143, 112}, {16, 32}, {1, 4}, {200, 55}} {
+	cases := []struct{ k, nsym int }{{143, 112}, {16, 32}, {1, 4}, {200, 55}}
+	for _, sh := range shortShapes { // the scheme's short codewords
+		cases = append(cases, struct{ k, nsym int }{sh.k, sh.p})
+	}
+	for _, tc := range cases {
 		rs := newRS(tc.nsym)
 		for trial := 0; trial < 300; trial++ {
 			msg := make([]byte, tc.k)
@@ -70,43 +74,73 @@ func TestRSWithinBound(t *testing.T) {
 }
 
 // TestRSBeyondBound: past the bound decoding must fail, not return a wrong
-// word. (A bounded-distance decoder can in principle mis-correct; for nsym =
-// 112 that probability is far below anything a test could observe.)
+// word, for the full code and the scheme's short codewords. (A
+// bounded-distance decoder can in principle mis-correct; the test keeps at
+// least 16 parity symbols unused by erasures, which makes that far rarer
+// than anything a test could observe. With erasures close to nsym there is
+// no redundancy left to detect anything, and any word decodes:
+// TestRSNoRedundancyLeft. The scheme relies on the AEAD tag for that.)
 func TestRSBeyondBound(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 4))
-	rs := newRS(112)
-	wrong := 0
-	for trial := 0; trial < 500; trial++ {
-		msg := make([]byte, 143)
+	shapes := append([]cwShape{fullShape}, shortShapes...)
+	for _, sh := range shapes {
+		rs := newRS(sh.p)
+		wrong, tried := 0, 0
+		for trial := 0; trial < 500; trial++ {
+			msg := make([]byte, sh.k)
+			for i := range msg {
+				msg[i] = byte(r.IntN(256))
+			}
+			cw := rs.encode(msg)
+			nErr := sh.p/2 + 1 + r.IntN(sh.p/3)
+			nEra := 0
+			if trial%2 == 0 {
+				nEra = r.IntN(sh.p - 16 + 1)
+				nErr = (sh.p-nEra)/2 + 1 + r.IntN(8)
+			}
+			if 2*nErr+nEra <= sh.p || nErr+nEra > sh.n() {
+				continue
+			}
+			tried++
+			got := append([]byte(nil), cw...)
+			era := corrupt(r, got, nErr, nEra)
+			if _, err := rs.decode(got, era); err == nil {
+				wrong++
+				if bytes.Equal(got, cw) {
+					t.Logf("k=%d p=%d e=%d f=%d decoded although beyond the bound (erasures that kept their value)",
+						sh.k, sh.p, nErr, nEra)
+					wrong--
+				}
+			}
+		}
+		if wrong != 0 {
+			t.Fatalf("k=%d p=%d: %d of %d words beyond the bound decoded to a wrong codeword", sh.k, sh.p, wrong, tried)
+		}
+	}
+}
+
+// TestRSShortened: a short codeword is the full-length code with leading
+// zeros left out. Encoding the zero-extended message to 255 bytes gives the
+// same parity, and a corrupted short word corrects to the same data as the
+// long one.
+func TestRSShortened(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 8))
+	for _, sh := range shortShapes {
+		rs := newRS(sh.p)
+		msg := make([]byte, sh.k)
 		for i := range msg {
 			msg[i] = byte(r.IntN(256))
 		}
-		cw := rs.encode(msg)
-		nErr := 57 + r.IntN(40)
-		nEra := 0
-		if trial%2 == 0 {
-			// Erasures plus enough errors to pass the bound, keeping at
-			// least 16 unused parity symbols: with f close to nsym there is
-			// no redundancy left to detect anything, and any word decodes
-			// (TestRSNoRedundancyLeft).
-			nEra = r.IntN(97)
-			nErr = (112-nEra)/2 + 1 + r.IntN(8)
+		short := rs.encode(msg)
+		long := rs.encode(append(make([]byte, 255-sh.n()), msg...))
+		if !bytes.Equal(long[255-sh.n():], short) {
+			t.Fatalf("k=%d p=%d: shortened codeword differs from the zero-extended one", sh.k, sh.p)
 		}
-		if 2*nErr+nEra <= 112 {
-			continue
+		got := append([]byte(nil), short...)
+		era := corrupt(r, got, sh.p/4, sh.p/2)
+		if _, err := rs.decode(got, era); err != nil || !bytes.Equal(got, short) {
+			t.Fatalf("k=%d p=%d: %v", sh.k, sh.p, err)
 		}
-		got := append([]byte(nil), cw...)
-		era := corrupt(r, got, nErr, nEra)
-		if _, err := rs.decode(got, era); err == nil {
-			wrong++
-			if bytes.Equal(got, cw) {
-				t.Logf("e=%d f=%d decoded although beyond the bound (erasures that kept their value)", nErr, nEra)
-				wrong--
-			}
-		}
-	}
-	if wrong != 0 {
-		t.Fatalf("%d words beyond the bound decoded to a wrong codeword", wrong)
 	}
 }
 

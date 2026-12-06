@@ -4,8 +4,9 @@
 // 75, 4:2:0). It is the Go port of the prototype in steg-channel-test
 // (proto/wa.py). Format and threat model: docs/adr-004-jpeg-channel.md.
 //
-// Experimental: the format may change, detectability has not been measured,
-// and there are no deniable layers or sender authentication.
+// Experimental: the format may change, a trained detector finds it (see
+// "Detectability" in the ADR), and there are no deniable layers or sender
+// authentication.
 package stegjpeg
 
 import (
@@ -42,9 +43,9 @@ const lockedErased = 2 * maxErased
 
 // domain strings: changing any of them is a format break.
 const (
-	argonSaltDomain = "github.com/pableeee/steg jpeg-channel v1 argon2id"
-	hkdfInfo        = "github.com/pableeee/steg jpeg-channel v1 aead"
-	capacityKeyStr  = "github.com/pableeee/steg jpeg-channel v1 capacity estimate"
+	argonSaltDomain = "github.com/pableeee/steg jpeg-channel v2 argon2id"
+	hkdfInfo        = "github.com/pableeee/steg jpeg-channel v2 aead"
+	capacityKeyStr  = "github.com/pableeee/steg jpeg-channel v2 capacity estimate"
 )
 
 var (
@@ -57,9 +58,9 @@ var (
 	// ErrClipping means the changes kept pushing too many 16x16 blocks to
 	// black or white: the blocks left clipping (which the receiver skips)
 	// would erase too much of the stream. It happens on carriers whose
-	// textured areas sit next to near-black or near-white ones; every
-	// payload writes at least one whole Reed-Solomon codeword (about 1,000
-	// changes), so even a 1-byte payload can hit it.
+	// textured areas sit next to near-black or near-white ones. A short
+	// payload writes one short codeword (about 300 changes for 1 byte), so
+	// it is rare for short payloads but still possible.
 	ErrClipping = errors.New("stegjpeg: the changes make too many blocks clip to black or white; " +
 		"use a smaller payload or another photo (less near-black or near-white area)")
 )
@@ -161,8 +162,8 @@ func trialCapacity(carrier *jpegdct.Image, tk keys) (int, error) {
 	if !ok || p.capacity <= 0 {
 		return 0, nil
 	}
-	settles := func(ncw int) (bool, error) {
-		frame := make([]byte, ncw*rsK)
+	settles := func(frameLen int) (bool, error) {
+		frame := make([]byte, frameLen)
 		var seed [32]byte
 		if _, err := rand.Read(frame); err != nil {
 			return false, err
@@ -180,35 +181,52 @@ func trialCapacity(carrier *jpegdct.Image, tk keys) (int, error) {
 		}
 		return false, err
 	}
-	top := (p.capacity + Overhead) / rsK
-	if ok, err := settles(top); err != nil || ok {
-		return p.capacity, err
+	top := (p.capacity + Overhead) / rsK // full codewords, 0 for a short plan
+	if top > 0 {
+		if ok, err := settles(top * rsK); err != nil || ok {
+			return p.capacity, err
+		}
+		// Largest codeword count in [0, top) that settles; settling gets
+		// harder with more changes, so the outcome is (nearly) monotonic.
+		lo, hi := 0, top
+		for hi-lo > 1 {
+			mid := (lo + hi) / 2
+			ok, err := settles(mid * rsK)
+			if err != nil {
+				return 0, err
+			}
+			if ok {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+		if lo > 0 {
+			return lo*rsK - Overhead, nil
+		}
 	}
-	// Largest codeword count in [0, top) that settles; settling gets harder
-	// with more changes, so the outcome is (nearly) monotonic.
-	lo, hi := 0, top
-	for hi-lo > 1 {
-		mid := (lo + hi) / 2
-		ok, err := settles(mid)
+	// Not even one full codeword: the largest short bucket that settles.
+	for i := len(shortShapes) - 1; i >= 0; i-- {
+		k := shortShapes[i].k
+		if k-Overhead > p.capacity {
+			continue
+		}
+		ok, err := settles(k)
 		if err != nil {
 			return 0, err
 		}
 		if ok {
-			lo = mid
-		} else {
-			hi = mid
+			return k - Overhead, nil
 		}
 	}
-	if lo == 0 {
-		return 0, nil
-	}
-	return lo*rsK - Overhead, nil
+	return 0, nil
 }
 
 // EncodeInfo describes an encode.
 type EncodeInfo struct {
 	Seg, L    int // segment size in blocks, bits per segment
 	Codewords int
+	K, Parity int // data and parity bytes per codeword
 	Capacity  int // capacity of the chosen configuration
 	Changed   int // coefficients changed
 	LostBits  int // stream bits past a segment's usable count
@@ -239,7 +257,8 @@ func Encode(carrier *jpegdct.Image, payload, pass []byte) (*jpegdct.Image, Encod
 }
 
 // buildFrame returns [len ^ mask][salt][AES-GCM(payload) || tag] with a
-// fresh random salt, padded with random bytes to whole codewords.
+// fresh random salt, padded with random bytes to its short bucket or to
+// whole full codewords (frameShape).
 func buildFrame(k keys, payload []byte) ([]byte, error) {
 	salt := make([]byte, saltSize)
 	if _, err := rand.Read(salt); err != nil {
@@ -252,21 +271,25 @@ func buildFrame(k keys, payload []byte) ([]byte, error) {
 	var hdr [4]byte
 	binary.LittleEndian.PutUint32(hdr[:], uint32(len(payload))^k.lenMask)
 	frame := append(append(hdr[:], salt...), aead.Seal(nil, make([]byte, aead.NonceSize()), payload, hdr[:])...)
-	ncw := (len(payload) + Overhead + rsK - 1) / rsK
-	pad := make([]byte, ncw*rsK-len(frame))
+	sh, ncw := frameShape(len(frame))
+	pad := make([]byte, ncw*sh.k-len(frame))
 	if _, err := rand.Read(pad); err != nil {
 		return nil, err
 	}
 	return append(frame, pad...), nil
 }
 
-// embed writes frame (whole codewords) into a copy of carrier under k,
+// embed writes frame (a short bucket or whole full codewords, as buildFrame
+// pads it) into a copy of carrier under k,
 // settling the wet mask; payloadLen is the plaintext length, for the
 // capacity check. Directions come from seed.
 func embed(carrier *jpegdct.Image, k keys, frame []byte, payloadLen int, seed [32]byte) (*jpegdct.Image, EncodeInfo, error) {
 	var info EncodeInfo
-	need := payloadLen + Overhead
-	ncw := len(frame) / rsK
+	sh, ncw := frameShape(len(frame))
+	if ncw*sh.k != len(frame) {
+		return nil, info, errors.New("stegjpeg: internal error: frame is not a whole number of codewords")
+	}
+	need := ncw * sh.n() // stream bytes written
 	stego := carrier.Clone()
 	y0 := carrier.Components[0].Blocks
 	g := newWetGrid(carrier)
@@ -323,8 +346,8 @@ func embed(carrier *jpegdct.Image, k keys, frame []byte, payloadLen int, seed [3
 			}
 			locked = p
 		}
-		cw := codewordLayout(streamBytes(len(p.segs), p.L), k.bytes)
-		y, st := embedFrame(y0, p, cw, frame, g, newDirections(seed, attempt), trouble, attempt)
+		cw := codewordLayout(streamBytes(len(p.segs), p.L), k.bytes, sh.n())
+		y, st := embedFrame(y0, p, sh, cw, frame, g, newDirections(seed, attempt), trouble, attempt)
 		for mcu, blks := range junk {
 			for i, bi := range mcuBlocks(mcu) {
 				y[bi] = blks[i]
@@ -341,7 +364,7 @@ func embed(carrier *jpegdct.Image, k keys, frame []byte, payloadLen int, seed [3
 				fresh = append(fresh, i)
 			}
 		}
-		info = EncodeInfo{Seg: p.seg, L: p.L, Codewords: ncw, Capacity: p.capacity, Changed: st.changed,
+		info = EncodeInfo{Seg: p.seg, L: p.L, Codewords: ncw, K: sh.k, Parity: sh.p, Capacity: p.capacity, Changed: st.changed,
 			LostBits: st.lost, JunkMCUs: len(junk), MCUs: len(wet), Attempts: attempt + 1}
 		if settled {
 			info.WetMCUs = countTrue(wet)
@@ -373,20 +396,22 @@ func embed(carrier *jpegdct.Image, k keys, frame []byte, payloadLen int, seed [3
 type DecodeInfo struct {
 	Seg, L    int
 	Codewords int
+	K, Parity int // data and parity bytes per codeword
 	// MaxBudget is the largest Reed-Solomon budget used by a codeword
-	// (erasures + 2*errors), out of NSym.
+	// (erasures + 2*errors), out of Parity.
 	MaxBudget int
 	Erasures  int // total erased bytes
 	Errors    int // total corrected byte errors
 }
 
-// NSym is the Reed-Solomon parity per codeword: the budget DecodeInfo
-// reports against.
+// NSym is the Reed-Solomon parity of a full codeword. Short codewords have
+// less; DecodeInfo.Parity is the one a decode used.
 const NSym = nsym
 
 // Decode extracts the payload hidden by Encode under pass. It tries every
-// (segment size, bits per segment) configuration; only an authenticated
-// payload is returned.
+// (segment size, bits per segment) configuration and, in each, every short
+// codeword bucket and then full codewords; only an authenticated payload is
+// returned.
 func Decode(m *jpegdct.Image, pass []byte) ([]byte, DecodeInfo, error) {
 	if err := checkCarrier(m); err != nil {
 		return nil, DecodeInfo{}, err
@@ -396,66 +421,85 @@ func Decode(m *jpegdct.Image, pass []byte) ([]byte, DecodeInfo, error) {
 	g := newWetGrid(m)
 	wet := g.compute(y)
 	order := blockOrder(len(y), k.blocks)
-	rs := newRS(nsym)
+	shapes := append(append([]cwShape(nil), shortShapes...), fullShape)
+	codes := make([]*rsCode, len(shapes))
+	for i, sh := range shapes {
+		codes[i] = newRS(sh.p)
+	}
 	for _, seg := range segSizes {
 		full := segments(y, order, wet, g, seg)
 		for _, L := range bitBudgets {
 			p := plan{seg: seg, L: L, segs: truncate(full, L)}
 			nbytes := streamBytes(len(p.segs), L)
-			if nbytes < rsN {
+			if nbytes < shapes[0].n() {
 				continue
 			}
-			cw := codewordLayout(nbytes, k.bytes)
-			info := DecodeInfo{Seg: seg, L: L}
-			readCW := func(c int) ([]byte, bool) {
-				word, era := readCodeword(y, p, cw[c])
-				if len(era) > nsym {
-					return nil, false
+			perm := streamPerm(nbytes, k.bytes)
+			for si, sh := range shapes {
+				if nbytes < sh.n() {
+					break
 				}
-				nerr, err := rs.decode(word, era)
-				if err != nil {
-					return nil, false
+				if pt, info, ok := tryShape(y, p, perm, sh, codes[si], k); ok {
+					return pt, info, nil
 				}
-				info.MaxBudget = max(info.MaxBudget, len(era)+2*nerr)
-				info.Erasures += len(era)
-				info.Errors += nerr
-				return word[:rsK], true
 			}
-			first, ok := readCW(0)
-			if !ok {
-				continue
-			}
-			n := int(binary.LittleEndian.Uint32(first[:4]) ^ k.lenMask)
-			if n < 0 || n > len(cw)*rsK {
-				continue
-			}
-			ncw := (n + Overhead + rsK - 1) / rsK
-			if ncw > len(cw) {
-				continue
-			}
-			frame := first
-			for c := 1; c < ncw && ok; c++ {
-				var w []byte
-				w, ok = readCW(c)
-				frame = append(frame, w...)
-			}
-			if !ok {
-				continue
-			}
-			aead, err := k.gcm(frame[4 : 4+saltSize])
-			if err != nil {
-				return nil, DecodeInfo{}, err
-			}
-			ct := frame[4+saltSize : 4+saltSize+n+16]
-			pt, err := aead.Open(nil, make([]byte, aead.NonceSize()), ct, frame[:4])
-			if err != nil {
-				continue
-			}
-			info.Codewords = ncw
-			return pt, info, nil
 		}
 	}
 	return nil, DecodeInfo{}, ErrNothingFound
+}
+
+// tryShape reads a frame of codewords of shape sh along plan p and stream
+// permutation perm, and returns the payload if it authenticates.
+func tryShape(y []jpegdct.Block, p plan, perm []uint32, sh cwShape, rs *rsCode, k keys) ([]byte, DecodeInfo, bool) {
+	cw := cutCodewords(perm, sh.n())
+	info := DecodeInfo{Seg: p.seg, L: p.L, K: sh.k, Parity: sh.p}
+	readCW := func(c int) ([]byte, bool) {
+		word, era := readCodeword(y, p, cw[c])
+		if len(era) > sh.p {
+			return nil, false
+		}
+		nerr, err := rs.decode(word, era)
+		if err != nil {
+			return nil, false
+		}
+		info.MaxBudget = max(info.MaxBudget, len(era)+2*nerr)
+		info.Erasures += len(era)
+		info.Errors += nerr
+		return word[:sh.k], true
+	}
+	first, ok := readCW(0)
+	if !ok {
+		return nil, info, false
+	}
+	n := int(binary.LittleEndian.Uint32(first[:4]) ^ k.lenMask)
+	if n < 0 || n > len(cw)*sh.k {
+		return nil, info, false
+	}
+	// The sender uses the smallest shape that holds the frame; any other
+	// length is not this shape's.
+	fs, ncw := frameShape(n + Overhead)
+	if fs != sh || ncw > len(cw) {
+		return nil, info, false
+	}
+	frame := first
+	for c := 1; c < ncw; c++ {
+		w, ok := readCW(c)
+		if !ok {
+			return nil, info, false
+		}
+		frame = append(frame, w...)
+	}
+	aead, err := k.gcm(frame[4 : 4+saltSize])
+	if err != nil {
+		return nil, info, false
+	}
+	ct := frame[4+saltSize : 4+saltSize+n+16]
+	pt, err := aead.Open(nil, make([]byte, aead.NonceSize()), ct, frame[:4])
+	if err != nil {
+		return nil, info, false
+	}
+	info.Codewords = ncw
+	return pt, info, true
 }
 
 func countTrue(b []bool) int {

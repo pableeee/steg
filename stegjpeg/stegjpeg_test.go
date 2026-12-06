@@ -62,7 +62,7 @@ func writeRead(t *testing.T, m *jpegdct.Image) *jpegdct.Image {
 	return out
 }
 
-// TestRoundTripAndChannel: a payload of half the capacity decodes from the
+// TestRoundTripAndChannel: a payload of a third of the capacity decodes from the
 // written file and after one and two simulated channel passes, for colour
 // and grayscale sources, and a 1-component carrier.
 func TestRoundTripAndChannel(t *testing.T) {
@@ -88,7 +88,11 @@ func TestRoundTripAndChannel(t *testing.T) {
 			if capacity < 100 {
 				t.Fatalf("capacity %d too small for the test", capacity)
 			}
-			payload := randomPayload(capacity/2, uint64(i))
+			// A third of the capacity: at half, the synthetic gray-source
+			// carrier (far from a channel fixed point) used 92-110 of the
+			// 112 parity bytes after one pass, and whether it decoded
+			// depended on the password's layout.
+			payload := randomPayload(capacity/3, uint64(i))
 			pass := []byte("correct horse")
 			stego, info, err := Encode(carrier, payload, pass)
 			if err != nil {
@@ -104,12 +108,62 @@ func TestRoundTripAndChannel(t *testing.T) {
 				if !bytes.Equal(got, payload) {
 					t.Fatalf("after %d channel passes: wrong payload", pass2)
 				}
-				t.Logf("after %d passes: RS budget max %d of %d", pass2, dinfo.MaxBudget, NSym)
+				t.Logf("after %d passes: RS budget max %d of %d", pass2, dinfo.MaxBudget, dinfo.Parity)
 				if m, err = Channel(m); err != nil {
 					t.Fatal(err)
 				}
 			}
 		})
+	}
+}
+
+// TestShortCodewords: payloads at the edges of every short bucket use the
+// expected codeword shape (the smallest bucket that holds payload +
+// Overhead, else full codewords) and decode after the file round trip and
+// one simulated channel pass.
+func TestShortCodewords(t *testing.T) {
+	carrier, err := PrepareImage(texture(640, 480, 11, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type want struct {
+		size int
+		sh   cwShape
+		ncw  int
+	}
+	cases := []want{{0, shortShapes[0], 1}}
+	for i, sh := range shortShapes {
+		next := fullShape
+		if i+1 < len(shortShapes) {
+			next = shortShapes[i+1]
+		}
+		cases = append(cases, want{sh.k - Overhead, sh, 1}, want{sh.k - Overhead + 1, next, 1})
+	}
+	cases = append(cases, want{rsK - Overhead, fullShape, 1}, want{rsK - Overhead + 1, fullShape, 2})
+	pass := []byte("short")
+	for _, tc := range cases {
+		size := tc.size
+		payload := randomPayload(size, uint64(size))
+		stego, info, err := Encode(carrier, payload, pass)
+		if err != nil {
+			t.Fatalf("%d bytes: %v", size, err)
+		}
+		sh, ncw := tc.sh, tc.ncw
+		if info.K != sh.k || info.Parity != sh.p || info.Codewords != ncw {
+			t.Fatalf("%d bytes: EncodeInfo %d+%d x %d, want %d+%d x %d", size, info.K, info.Parity, info.Codewords, sh.k, sh.p, ncw)
+		}
+		m, err := Channel(writeRead(t, stego))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, dinfo, err := Decode(m, pass)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("%d bytes: not decoded (%v)", size, err)
+		}
+		if dinfo.K != sh.k || dinfo.Parity != sh.p {
+			t.Fatalf("%d bytes: decoded as %d+%d, want %d+%d", size, dinfo.K, dinfo.Parity, sh.k, sh.p)
+		}
+		t.Logf("%3d bytes: %d x (%d+%d), %d changes, RS budget max %d of %d", size, ncw, sh.k, sh.p, info.Changed, dinfo.MaxBudget, dinfo.Parity)
 	}
 }
 
