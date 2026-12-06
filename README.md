@@ -441,7 +441,10 @@ steg decode -i received.jpeg -o msg.txt                       # a JPEG input is 
   0.076 (0.5 = guessing); 25% of capacity gives 0.011 and 50% or more about
   0.001. Per change the scheme is as detectable as nsF5, so the cost is the
   number of changes. Short codewords cut a 1-byte message from about 1,000
-  to about 320 changes; the P_E of the current format is being measured.
+  to about 320 changes: P_E 0.24 for 1 byte with the Go encoder (v3), 0.05
+  at 10% of capacity (82 bytes), 0.011 at 25%. Since v3 the carrier's
+  pixel range is left alone, which removes a simple histogram tell
+  (P_E 0.18 with no payload at all).
   The copy the recipient gets is as detectable as the one sent. At 1280 px
   the same payload is spread over about 6× more coefficients, so short
   messages should be harder to detect (extrapolated, not measured).
@@ -449,13 +452,12 @@ steg decode -i received.jpeg -o msg.txt                       # a JPEG input is 
 - **What it does not have.** No deniable layers and no sender
   authentication.
 - **Tested against the real channel.** The coefficient changes the iPhone
-  made on 8 real sends, replayed on new encodes at 1 byte, 28, 60, 84 bytes
-  and the real message size (20 passwords each), decode 800 of 800 times
-  (`stegjpeg/replay_test.go`); the worst short codeword used 51% of its
-  parity (ADR-004, "Short codewords"). A Go-made image of the earlier
-  format also survived a real iPhone send (1,500 bytes, 0.0003% of AC
-  coefficients changed by the phone); images of that format (v1) no longer
-  decode.
+  made on 11 real passes (8 sends of mapped carriers, 3 of unmapped ones),
+  replayed on new encodes at 1 byte, 28, 60, 84 bytes and the real message
+  size (20 passwords each), decode 1,000 of 1,000 times
+  (`stegjpeg/replay_test.go`; ADR-004). Go-made images of earlier formats
+  survived real iPhone sends (v1: 1,500 bytes; v2: 59 bytes); images of
+  those formats (v1, v2) no longer decode.
 
 Format, threat model and the reason there is no public salt:
 [`docs/adr-004-jpeg-channel.md`](docs/adr-004-jpeg-channel.md).

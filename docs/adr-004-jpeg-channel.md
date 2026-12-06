@@ -366,29 +366,45 @@ DCTR results.
   The 2→3 rule leaves a simple trace (the |c|=3 : |c|=2 ratio), weaker than
   DCTR. Writing into the first L slots of each segment costs about 0.015
   in P_E against uniform positions.
-- **The 8..247 range mapping alone:** DCTR barely sees it (P_E 0.42), but
-  the share of pixels at the extremes separates prepared photos with P_E
-  0.19 (98% of plain photos have pixels near 0 or 255).
+- **The 8..247 range mapping alone** (v1, v2): DCTR barely sees it (P_E
+  0.42), but the share of pixels at the extremes separates prepared photos
+  with P_E 0.19 (98% of plain photos have pixels near 0 or 255). v3 drops
+  the mapping ("Carrier pixel range (v3)").
 - **Caveats:** idealized detector (same cover source and payload size);
   512×512 grayscale. At 1280 px a payload is spread over about 6× more
   coefficients; extrapolating, a short message would be near P_E 0.4
   (not measured).
-- **v2 (short codewords):** the change count of a short message drops
-  from about 1,000 to 315-850 (table in "Short codewords"; 1 byte on the
-  512×512 BOSSbase covers: median 319 changes against 1,018 for the Go v1
-  encoder). P_E of the Go v1 and v2 encoders on the same covers: pending
-  (being measured with a separate harness).
+- **Go encoders on the same covers** (the prototype's prepared covers,
+  which carry the 8..247 mapping, so only the embedding differs; 9,714
+  images ok in every row, same protocol as above). The nsF5 twin makes as
+  many changes as the row, on random non-zero AC coefficients.
 
-| Encoder | Payload | Changes (median) | P_E |
-|---|---|---|---|
-| Go v1 | 1 byte | 1,018 | pending |
-| Go v2 | 1 byte | 319 | pending |
-| Go v2 | 10% of capacity | pending | pending |
-| Go v2 | 25% of capacity | pending | pending |
+| Encoder | Payload | Changes (median) | P_E | nsF5 twin |
+|---|---|---|---|---|
+| Go v1 | 1 byte | 1,018 | 0.079 | 0.065 |
+| Go v2 | 1 byte | 319 | 0.242 | 0.272 |
+| Go v3 | 1 byte | 319 | 0.237 | 0.275 |
+| Go v3, whole-segment order (not shipped) | 1 byte | 319 | 0.248 | 0.275 |
+| Go v2 | 10% of capacity (82 B) | 852 | 0.053 | 0.073 |
+| Go v3 | 10% | 852 | 0.051 | 0.075 |
+| Go v3, whole-segment order | 10% | 852 | 0.057 | 0.077 |
+| Go v2 | 25% (205 B) | 2,038 | 0.012 | 0.017 |
+| Go v3 | 25% | 2,036 | 0.011 | 0.017 |
+| Go v3, whole-segment order | 25% | 2,036 | 0.012 | 0.017 |
 
-- **Ideas, untested:** keyed random positions within a segment; syndrome coding
-  inside the RS layer; content-adaptive costs; mapping only the MCUs that
-  would clip.
+  (v1 on 9,703 images.) Short codewords are the big step (0.079 -> 0.24
+  at 1 byte). The slot order is not: v3's keyed order within blocks is
+  within noise of v2 (split std 0.002-0.003), and even the whole-segment
+  order, which spreads changes over all blocks, gains only 0.005-0.006,
+  less than the prototype study's 0.015 estimate, at twice the RS budget
+  on the real replay (see "Slot order (v3)"). The DCTR effect of dropping
+  the range mapping was not measured here; the prototype study found
+  DCTR barely sees the mapping (P_E 0.42), while the pixel-extreme test
+  does (0.18), which v3 removes.
+
+- **Ideas, untested:** syndrome coding inside the RS layer;
+  content-adaptive costs. (Keyed positions and local range mapping were
+  tried in v3, above.)
 
 ## Robustness evidence
 
