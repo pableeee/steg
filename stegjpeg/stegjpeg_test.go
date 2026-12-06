@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/pableeee/steg/jpegdct"
@@ -272,6 +273,79 @@ func TestSlots(t *testing.T) {
 		if slots[i] != want[i] {
 			t.Fatalf("slots = %v, want %v", slots, want)
 		}
+	}
+}
+
+// TestSlotOrder checks the keyed slot order of segments: it depends on the
+// key and the positions only (values that keep a coefficient usable do not
+// move anything), blocks keep their segment order, a block's usable slots
+// come in a keyed order that spreads over the band, and a coefficient that
+// turns unusable shifts only the later ones.
+func TestSlotOrder(t *testing.T) {
+	const nb = 64
+	blocks := make([]jpegdct.Block, nb)
+	for b := range blocks {
+		for _, k := range slots {
+			blocks[b][k] = 5
+		}
+	}
+	m := &jpegdct.Image{Width: 64, Height: 64, Components: []jpegdct.Component{
+		{ID: 1, H: 1, V: 1, BlocksW: 8, BlocksH: 8, Blocks: blocks}}}
+	for i := range m.Components[0].Quant {
+		m.Components[0].Quant[i] = 1
+	}
+	g := newWetGrid(m)
+	dry := make([]bool, g.mw*g.mh)
+	var kb, ks [32]byte
+	kb[0], ks[0] = 1, 2
+	lay := newLayout(nb, kb, ks)
+	segs := segments(blocks, lay, dry, g, 16)
+
+	// Same positions, other usable values: same lists.
+	other := append([]jpegdct.Block(nil), blocks...)
+	for b := range other {
+		for i, k := range slots {
+			other[b][k] = int32(-2 - (b+i)%7)
+		}
+	}
+	if !slices.EqualFunc(segs, segments(other, lay, dry, g, 16), slices.Equal) {
+		t.Fatal("slot order depends on coefficient values")
+	}
+
+	// Blocks in segment order, each block's 14 slots contiguous; the first
+	// slot of a block is spread over the band.
+	first := map[int32]int{}
+	for s, lst := range segs {
+		if len(lst) != 16*len(slots) {
+			t.Fatalf("segment %d: %d coefficients", s, len(lst))
+		}
+		for i, ref := range lst {
+			if want := lay.order[s*16+i/len(slots)]; uint32(ref/64) != want {
+				t.Fatalf("segment %d position %d: block %d, want %d", s, i, ref/64, want)
+			}
+			if i%len(slots) == 0 {
+				first[ref%64]++
+			}
+		}
+	}
+	if len(first) < len(slots)/2 {
+		t.Errorf("first slot of a block takes only %d distinct frequencies: %v", len(first), first)
+	}
+	var ks2 [32]byte
+	ks2[0] = 3
+	if slices.EqualFunc(segs, segments(blocks, newLayout(nb, kb, ks2), dry, g, 16), slices.Equal) {
+		t.Error("slot key does not change the order")
+	}
+
+	// A coefficient turning unusable removes itself and shifts only the
+	// coefficients after it.
+	ref := segs[1][20]
+	cut := append([]jpegdct.Block(nil), blocks...)
+	cut[ref/64][ref%64] = 1
+	got := segments(cut, lay, dry, g, 16)[1]
+	want := slices.Delete(slices.Clone(segs[1]), 20, 21)
+	if !slices.Equal(got, want) {
+		t.Error("an unusable coefficient changed more than the positions after it")
 	}
 }
 

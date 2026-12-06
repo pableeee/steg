@@ -43,9 +43,9 @@ const lockedErased = 2 * maxErased
 
 // domain strings: changing any of them is a format break.
 const (
-	argonSaltDomain = "github.com/pableeee/steg jpeg-channel v2 argon2id"
-	hkdfInfo        = "github.com/pableeee/steg jpeg-channel v2 aead"
-	capacityKeyStr  = "github.com/pableeee/steg jpeg-channel v2 capacity estimate"
+	argonSaltDomain = "github.com/pableeee/steg jpeg-channel v3 argon2id"
+	hkdfInfo        = "github.com/pableeee/steg jpeg-channel v3 aead"
+	capacityKeyStr  = "github.com/pableeee/steg jpeg-channel v3 capacity estimate"
 )
 
 var (
@@ -53,8 +53,12 @@ var (
 	// payload that authenticates: wrong password, no payload, or too much
 	// damage.
 	ErrNothingFound = errors.New("stegjpeg: no payload found (wrong password, no payload, or too damaged)")
-	// ErrTooSmooth means the carrier has no usable coefficients.
-	ErrTooSmooth = errors.New("stegjpeg: carrier has too few usable coefficients")
+	// ErrTooSmooth means no configuration qualifies on the carrier under
+	// this password's block order: too few usable coefficients outside the
+	// wet MCUs. On photos with large dark, bright or saturated areas it
+	// depends on the password, so another password may work.
+	ErrTooSmooth = errors.New("stegjpeg: carrier has too few usable coefficients " +
+		"(on photos with large dark, bright or saturated areas this depends on the password; try another password or photo)")
 	// ErrClipping means the changes kept pushing too many 16x16 blocks to
 	// black or white: the blocks left clipping (which the receiver skips)
 	// would erase too much of the stream. It happens on carriers whose
@@ -75,6 +79,7 @@ func (e *PayloadTooLargeError) Error() string {
 // keys are the password-derived keys.
 type keys struct {
 	blocks, bytes [32]byte // block and stream-byte permutations
+	slots         [32]byte // slot priorities within a segment
 	aead          []byte   // HKDF input for the per-image AEAD key
 	lenMask       uint32
 }
@@ -90,10 +95,14 @@ func deriveKeys(pass []byte) keys {
 	return keys{
 		blocks:  subKey(out[:32], "blocks"),
 		bytes:   subKey(out[:32], "bytes"),
+		slots:   subKey(out[:32], "slots"),
 		aead:    out[32:64],
 		lenMask: binary.LittleEndian.Uint32(out[64:68]),
 	}
 }
+
+// layout is the slot layout of nblocks luma blocks under k.
+func (k keys) layout(nblocks int) *layout { return newLayout(nblocks, k.blocks, k.slots) }
 
 func (k keys) gcm(salt []byte) (cipher.AEAD, error) {
 	key, err := hkdf.Key(sha256.New, k.aead, salt, hkdfInfo, 32)
@@ -140,6 +149,7 @@ func Capacity(carrier *jpegdct.Image) (int, error) {
 		var tk keys
 		tk.blocks = subKey([]byte(capacityKeyStr), fmt.Sprintf("trial %d blocks", i))
 		tk.bytes = subKey([]byte(capacityKeyStr), fmt.Sprintf("trial %d bytes", i))
+		tk.slots = subKey([]byte(capacityKeyStr), fmt.Sprintf("trial %d slots", i))
 		c, err := trialCapacity(carrier, tk)
 		if err != nil {
 			return 0, err
@@ -158,7 +168,7 @@ const capacityTrials = 5
 func trialCapacity(carrier *jpegdct.Image, tk keys) (int, error) {
 	g := newWetGrid(carrier)
 	y := carrier.Components[0].Blocks
-	p, ok := choosePlan(y, g.compute(y), g, tk.blocks, -1)
+	p, ok := choosePlan(y, g.compute(y), g, tk.layout(len(y)), -1)
 	if !ok || p.capacity <= 0 {
 		return 0, nil
 	}
@@ -309,7 +319,7 @@ func embed(carrier *jpegdct.Image, k keys, frame []byte, payloadLen int, seed [3
 		return out
 	}
 
-	order := blockOrder(len(y0), k.blocks)
+	lay := k.layout(len(y0))
 	var locked plan
 	for attempt := 0; ; attempt++ {
 		if attempt == maxAttempts {
@@ -322,7 +332,7 @@ func embed(carrier *jpegdct.Image, k keys, frame []byte, payloadLen int, seed [3
 		// for a few junk MCUs.
 		var p plan
 		if attempt > 0 {
-			segs := truncate(segments(y0, order, wet, g, locked.seg), locked.L)
+			segs := truncate(segments(y0, lay, wet, g, locked.seg), locked.L)
 			if erasedShare(segs, locked.L) <= lockedErased {
 				p = locked
 				p.segs = segs
@@ -330,7 +340,7 @@ func embed(carrier *jpegdct.Image, k keys, frame []byte, payloadLen int, seed [3
 		}
 		if p.segs == nil {
 			var ok bool
-			p, ok = choosePlan(y0, wet, g, k.blocks, need)
+			p, ok = choosePlan(y0, wet, g, lay, need)
 			if !ok {
 				if attempt > 0 {
 					// Only the blocks left clipping took the plans away.
@@ -420,14 +430,14 @@ func Decode(m *jpegdct.Image, pass []byte) ([]byte, DecodeInfo, error) {
 	y := m.Components[0].Blocks
 	g := newWetGrid(m)
 	wet := g.compute(y)
-	order := blockOrder(len(y), k.blocks)
+	lay := k.layout(len(y))
 	shapes := append(append([]cwShape(nil), shortShapes...), fullShape)
 	codes := make([]*rsCode, len(shapes))
 	for i, sh := range shapes {
 		codes[i] = newRS(sh.p)
 	}
 	for _, seg := range segSizes {
-		full := segments(y, order, wet, g, seg)
+		full := segments(y, lay, wet, g, seg)
 		for _, L := range bitBudgets {
 			p := plan{seg: seg, L: L, segs: truncate(full, L)}
 			nbytes := streamBytes(len(p.segs), L)

@@ -1,9 +1,11 @@
 package stegjpeg
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"math/rand/v2"
+	"slices"
 	"sort"
 
 	"github.com/pableeee/steg/cursors"
@@ -63,23 +65,71 @@ func blockOrder(nblocks int, key [32]byte) []uint32 {
 	return cursors.ShuffleGroup(id, key)
 }
 
-// segments cuts order into segments of seg blocks (dropping the remainder)
-// and lists, per segment, its usable coefficients as block*64 + index: blocks
-// in order, slots in slot order, skipping wet MCUs.
-func segments(blocks []jpegdct.Block, order []uint32, wet []bool, g *wetGrid, seg int) [][]int32 {
-	nseg := len(order) / seg
+// layout is the keyed, value-independent order of the slots: the block
+// permutation that groups blocks into segments, and a priority per potential
+// slot (block, slot) that orders the slots within their block. Both depend
+// only on the key and the position, never on coefficient values.
+type layout struct {
+	order []uint32 // block permutation
+	prio  []uint64 // prio[b*len(slots)+j]: priority of slot j of block b
+}
+
+// newLayout derives the layout of nblocks luma blocks: the block order from
+// blocksKey, the slot priorities from ChaCha8(slotsKey), one Uint64 per
+// (block, slot) in block-major, slot order.
+func newLayout(nblocks int, blocksKey, slotsKey [32]byte) *layout {
+	c := rand.NewChaCha8(slotsKey)
+	prio := make([]uint64, nblocks*len(slots))
+	for i := range prio {
+		prio[i] = c.Uint64()
+	}
+	return &layout{order: blockOrder(nblocks, blocksKey), prio: prio}
+}
+
+// segments cuts the block order into segments of seg blocks (dropping the
+// remainder) and lists, per segment, its usable coefficients as
+// block*64 + index, skipping wet MCUs: blocks in segment order, and within a
+// block its usable slots by priority (ties, which need two equal 64-bit
+// draws, by slot). The sender takes the first L, so the changes spread over
+// all the band's frequencies instead of piling onto the lowest ones.
+//
+// The priority orders slots within a block and not across the segment's
+// blocks on purpose: a coefficient that becomes usable or unusable then
+// shifts only the ones after it, and an MCU whose wet flag flips in the
+// channel shifts only the blocks after it in the segment. Ordering the
+// whole segment by slot priority puts nearly every block in reach of the
+// first L, so a wet flip anywhere in the segment desyncs it; on the real
+// iPhone replay that doubled the Reed-Solomon budget on the photos with
+// most wet flips (ADR-004).
+func segments(blocks []jpegdct.Block, lay *layout, wet []bool, g *wetGrid, seg int) [][]int32 {
+	type cand struct {
+		prio uint64
+		ref  int32
+	}
+	nseg := len(lay.order) / seg
 	out := make([][]int32, nseg)
+	var cs []cand
 	for s := 0; s < nseg; s++ {
 		var lst []int32
-		for _, b := range order[s*seg : (s+1)*seg] {
+		for _, b := range lay.order[s*seg : (s+1)*seg] {
 			if wet[g.mcuOf(int(b))] {
 				continue
 			}
 			blk := &blocks[b]
-			for _, k := range slots {
+			cs = cs[:0]
+			for j, k := range slots {
 				if abs32(blk[k]) >= minAbs {
-					lst = append(lst, int32(b)*64+int32(k))
+					cs = append(cs, cand{lay.prio[int(b)*len(slots)+j], int32(b)*64 + int32(k)})
 				}
+			}
+			slices.SortFunc(cs, func(a, b cand) int {
+				if a.prio != b.prio {
+					return cmp.Compare(a.prio, b.prio)
+				}
+				return cmp.Compare(a.ref, b.ref)
+			})
+			for _, c := range cs {
+				lst = append(lst, c.ref)
 			}
 		}
 		out[s] = lst
@@ -220,11 +270,10 @@ type plan struct {
 // codewords take): the smallest L whose stream holds them, ties to the larger capacity (a
 // wet-mask disagreement costs up to L bits). Otherwise, or if none fits, the
 // largest capacity. ok is false when no configuration qualifies.
-func choosePlan(blocks []jpegdct.Block, wet []bool, g *wetGrid, blocksKey [32]byte, need int) (plan, bool) {
-	order := blockOrder(len(blocks), blocksKey)
+func choosePlan(blocks []jpegdct.Block, wet []bool, g *wetGrid, lay *layout, need int) (plan, bool) {
 	var cands []plan
 	for _, seg := range segSizes {
-		full := segments(blocks, order, wet, g, seg)
+		full := segments(blocks, lay, wet, g, seg)
 		for _, L := range bitBudgets {
 			segs := truncate(full, L)
 			c := capacityFor(len(segs), L)

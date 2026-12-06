@@ -412,12 +412,17 @@ steg decode -i received.jpeg -o msg.txt                       # a JPEG input is 
 ```
 
 - **The input is prepared first.** The EXIF orientation is applied, the
-  photo is scaled to ≤ 1280 px, pixel values are mapped to 8..247, and it is
-  encoded at quality 75 with one simulated channel pass.
+  photo is scaled to ≤ 1280 px and encoded at quality 75 with one
+  simulated channel pass. Pixel values are not touched (earlier versions
+  mapped them to 8..247, which a simple histogram test spots); blocks that
+  clip to black or white are skipped by both sides instead.
 - **`--prepared` skips preparation.** It reuses a JPEG that was already
   prepared.
-- **Capacity is small.** About 250 bytes for a dark night photo, roughly
-  1-4 KB for typical photos (up to 3968 bytes at 1280 px).
+- **Capacity is small.** About 84 bytes for a dark night photo, roughly
+  1-4 KB for typical photos (up to 3968 bytes at 1280 px). Photos with
+  large near-black, near-white or saturated areas lose the most, and on
+  them some passwords find no usable layout at all ("too few usable
+  coefficients"): try another password or another photo.
 - **Short messages are cheap.** A message of up to 84 bytes goes into one
   shortened Reed-Solomon codeword sized to it: 4 size buckets (up to 4,
   28, 60 and 84 bytes), about 315, 455, 680 and 850 changed coefficients.

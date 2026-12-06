@@ -17,15 +17,15 @@ import (
 const (
 	MaxSide = 1280 // longest side after preparation, as WhatsApp's recipe
 	Quality = 75   // IJG quality of the carrier and of the simulated channel
-	// pixelMargin: prepare maps 0..255 to pixelMargin..255-pixelMargin so
-	// that few MCUs clip (the iPhone re-encodes clipped blocks differently).
-	pixelMargin = 8
 )
 
 // Prepare turns an image file (JPEG or PNG) into a carrier: EXIF orientation
-// applied, longest side scaled down to MaxSide (Catmull-Rom), pixels mapped
-// to 8..247, encoded at quality 75 with 4:2:0, then passed once through the
-// simulated channel so the carrier is close to a fixed point of it.
+// applied, longest side scaled down to MaxSide (Catmull-Rom), encoded at
+// quality 75 with 4:2:0, then passed once through the simulated channel so
+// the carrier is close to a fixed point of it. Pixel values are left alone:
+// MCUs that clip are skipped by both sides (wet MCUs), and a pixel-range
+// mapping, which earlier versions applied, empties the extremes of the
+// histogram and gives the carrier away (ADR-004, "Carrier pixel range").
 func Prepare(data []byte) (*jpegdct.Image, error) {
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -48,15 +48,8 @@ func PrepareImage(img image.Image) (*jpegdct.Image, error) {
 	} else {
 		draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Src, nil)
 	}
-	var lut [256]uint8
-	for v := range lut {
-		lut[v] = uint8((pixelMargin*255 + v*(255-2*pixelMargin) + 127) / 255)
-	}
-	for i := 0; i < len(dst.Pix); i += 4 {
-		dst.Pix[i] = lut[dst.Pix[i]]
-		dst.Pix[i+1] = lut[dst.Pix[i+1]]
-		dst.Pix[i+2] = lut[dst.Pix[i+2]]
-		dst.Pix[i+3] = 255
+	for i := 3; i < len(dst.Pix); i += 4 {
+		dst.Pix[i] = 255 // transparent areas become their (premultiplied) colour, as before
 	}
 	m, err := jpegdct.FromImage(dst, Quality)
 	if err != nil {

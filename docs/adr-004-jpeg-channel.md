@@ -20,12 +20,13 @@ bit-compatible with it.
    embedding:
    - apply the EXIF orientation;
    - scale the longest side down to 1280 px (Catmull-Rom);
-   - map pixel values 0..255 to 8..247;
    - encode at quality 75, 4:2:0, with `image/jpeg` (IJG tables);
    - run one simulated channel pass.
 
    The result is close to a fixed point of the channel, so the channel's own
-   changes are rare. The simulated pass is not plain `image/jpeg`: it decodes
+   changes are rare. Pixel values are left as they are; v1 and v2 mapped
+   them to 8..247 first, which gave the carrier away (see "Carrier pixel
+   range (v3)"). The simulated pass is not plain `image/jpeg`: it decodes
    with libjpeg's "fancy" chroma upsampling and libjpeg's YCbCr->RGB
    rounding. Plain `image/jpeg` changes about 0.1-0.3% of the usable
    coefficients on every pass; with the libjpeg behaviour a pass changes
@@ -41,7 +42,7 @@ bit-compatible with it.
    takes the nearest chroma sample and applies the JFIF matrix without
    clamping. It is integer arithmetic so every platform gets the same answer.
    Sender and receiver both skip wet MCUs, because the iPhone rewrites blocks
-   with clipped pixels.
+   with clipped pixels. Since v3 this rule alone handles clipping.
    - The sender recomputes the mask on its own output. When its changes make
      an MCU clip, it redraws the change directions in that MCU: all towards
      smaller |c| on attempt 1, random after that.
@@ -53,10 +54,18 @@ bit-compatible with it.
 4. **Segments.** The luma blocks are shuffled by a keyed permutation
    (ChaCha8 Fisher-Yates, `cursors.ShuffleGroup`) and cut into segments of
    SEG blocks, SEG in {16, 32, 64}. A segment carries at most L bits, L in
-   {96, 88, ..., 8}, in its usable slots in order. The receiver recounts the
+   {96, 88, ..., 8}, in its first L usable slots. The receiver recounts the
    usable slots itself. A slot entering or leaving the usable set (|c|
    crossing between 1 and 2) therefore only desynchronises the rest of its
    own segment. Stream bits past a segment's count are erasures.
+   - **Slot order (v3):** blocks in segment order; within a block, its
+     usable slots in a keyed order. Every potential slot (block, slot) gets
+     a priority from ChaCha8 keyed by a third layout subkey ("slots"), one
+     Uint64 per (block, slot) in block-major order; it depends only on the
+     key and the position, never on coefficient values. v2 took the slots
+     in frequency order, so with a small L the changes piled onto the
+     lowest frequencies of each segment's first blocks (see "Slot order
+     (v3)").
    - The sender picks the smallest L whose stream holds the codeword bytes
      it writes (ties go to the larger capacity), among the configurations
      where segment shortfall erases at most 6% of the stream bytes.
@@ -84,9 +93,9 @@ bit-compatible with it.
    The overhead is 36 bytes.
    - `Argon2id(password, salt0, t=2, m=64 MiB, p=4, 68 bytes)`, the
      parameters of the PNG mode, with the fixed salt
-     `salt0 = SHA-256("github.com/pableeee/steg jpeg-channel v2 argon2id")[:16]`.
+     `salt0 = SHA-256("github.com/pableeee/steg jpeg-channel v3 argon2id")[:16]`.
    - Its output gives: a layout key (from which SHA-256 derives the block
-     key and the byte-permutation key), a 32-byte AEAD master key, and the
+     key, the slot-priority key and the byte-permutation key), a 32-byte AEAD master key, and the
      4-byte length mask.
    - AEAD key = HKDF-SHA256(master, per-image random salt, info). The nonce
      is zero, which is safe because the key is unique per salt. The
@@ -178,6 +187,110 @@ Caveats: 8 real sends, one phone; the replay reuses the phone's changes
 for the original sends on new encodes, which is close to but not exactly
 what the phone would do to the new image.
 
+## Slot order (v3)
+
+v2 wrote a segment's bits into its usable slots in frequency order
+(u+v, then u), block by block. With the small L that short payloads use
+(8 bits per 16-block segment), nearly every change landed on the first
+usable slots of the first block, i.e. the lowest frequencies; the prototype
+study estimated this cost about 0.015 in P_E against uniform positions. v3
+orders the slots of each block by a keyed priority, so the first L spread
+over the whole band in proportion to the usable coefficients.
+
+Two orders were tried; the one shipped keeps the blocks in segment order:
+
+- **Whole segment by priority** (every usable slot of the segment sorted
+  by its priority, first L). This spreads the changes over all the
+  segment's blocks, but it puts nearly every block within reach of the
+  first L, so an MCU whose wet flag flips in the channel desyncs the
+  segment wherever it is. In v2 only a flip among the segment's first
+  blocks mattered. The real sends have 0-29 wet flips each (case 11: 29,
+  13: 11, 16: 9), and on the replay (20 passwords per case and size) this
+  order doubled the RS budget on those photos (case 11, 1 byte: median 17
+  of 40 against 6; case 13, 166 bytes: median 94 of 112 against 51, with one
+  failed decode).
+- **Within each block by priority** (shipped). Robustness is the same as
+  v2: 160 of 160 replays decode, with the same budgets (case 11, 1 byte:
+  median 7, max 14; case 13, 166 bytes: median 54, max 79).
+
+The change is a format break: the domain strings moved to `v3`; v2 images
+(test 18) no longer decode.
+
+## Carrier pixel range (v3)
+
+v1 and v2 mapped every pixel value to 8..247 before encoding the carrier,
+because the iPhone rewrites blocks with clipped pixels (test 10 of the
+prototype failed on a dark photo with a saturated screen). The mapping
+empties both ends of the histogram, and a one-number test (the share of
+decoded luma pixels <= 4 or >= 251, threshold learned on half the images)
+separates mapped carriers from plain ones with P_E 0.18 on 2,000 BOSSbase
+images, with no payload at all. That made it the strongest tell for short
+messages. Wet MCUs, which both sides skip, were added after the mapping,
+so the mapping was re-evaluated against four alternatives.
+
+Variants (all with v3 slot order): `linear` (v2's 8..247 mapping), `none`,
+`knee32` (identity on 32..223, a C1 quadratic into 8..32 and 223..247),
+`knee16` (identity on 16..239, into 4..16 and 239..251), `local` (knee32
+only around the MCUs that clip without a mapping, weight 1 on them and a
+smoothstep falloff to 0 over 24 px, iterated on newly clipping MCUs).
+
+Pixel-extreme test against `none` carriers, 2,000 BOSSbase images, P_E
+(0.5 = no tell), at the study's threshold (4) and at the best of 0-8 for
+each variant:
+
+| Variant | P_E, <= 4 or >= 251 | P_E, best threshold |
+|---|---|---|
+| linear (v2) | 0.181 | 0.181 |
+| knee32 | 0.195 | 0.195 |
+| local | 0.242 | 0.219 |
+| knee16 | 0.388 | 0.330 |
+| none | 0.5 by definition | 0.5 |
+
+Every mapping that moves the extremes leaves this tell; even `local`
+does, because the pixels near 0 and 255 are mostly in the MCUs that clip.
+Embedding does not change it (stego vs its own cover: P_E 0.500).
+
+Robustness and capacity (v3 code; 3 passwords at 1 byte and one at 25% of
+capacity per image; round trips through two `Channel` passes and through
+two PIL quality-75 passes, the prototype's simulator):
+
+| Variant | Real photos (8): capacity median / p10, wet MCUs (mean) | BOSSbase (300): capacity median / p10, share with none, wet MCUs (mean) | ErrClipping | Round trips |
+|---|---|---|---|---|
+| linear | 2252 / 450 B, 22% | 822 / 393 B, 1.0%, 3% | 0 | all |
+| none | 1466 / 100 B, 39% | 822 / 250 B, 1.7%, 14% | 0 | all |
+| knee32 | 1466 / 307 B, 28% | 822 / 393 B, 1.3%, 5% | 0 | all |
+| knee16 | 1537 / 100 B, 34% | 822 / 250 B, 1.3%, 9% | 0 | all |
+| local | 1466 / 307 B, 28% | 822 / 393 B, 1.0%, 5% | 0 | all |
+
+No encode failed with `ErrClipping` and every encode decoded after both
+simulators. The cost of `none` is capacity on photos with dark or
+saturated areas, and on such photos some passwords find no configuration
+at all (`ErrTooSmooth`, a clean refusal before any change): the 1-byte
+encodes refused 15 of 900 BOSSbase trials against 9 with the mapping, 3
+of 24 on the real photos (all on the dark photo of test 10), and on the
+TV-at-night photo (test 13, capacity 250 -> 84 bytes) 4 of 5 passwords
+tried for the real send. On the 12 BOSSbase covers near the clipping limit
+(`clipping_test.go`), prepared without the mapping, 10 have no capacity
+(they took 60-107 bytes with it); they are refused, not damaged.
+
+Real channel. The replay data of the 8 sends 09-16 come from carriers
+prepared with the mapping, so for unmapped carriers it is only a proxy.
+Three real iPhone passes of carriers that had no mapping exist and are now
+replay cases: test 10 (the dark photo the prototype failed before wet MCUs
+existed), the probe of test 08, and a plain quality-75 photo sent again
+(4-phone-2 -> 4-phone-3). With wet MCUs all of them decode, with the same
+budgets as the mapped cases (worst trial 25 of 94 at 84 bytes, 29 of 112
+at 200 bytes); their wet flags flipped in 2 MCUs each, against 0-29 for
+the mapped sends. Applying the mapped sends' deltas to unmapped carriers
+of the same photos (the proxy) also decodes in every trial.
+
+Decision: no mapping. It is the only variant without the first-order
+tell, and the real passes of unmapped carriers show the wet-MCU rule is
+enough. The price is capacity on dark or saturated photos and more
+password-dependent refusals there. `local` is the fallback (P_E 0.22 on
+the pixel test, the capacity of the mapping); real sends of both are
+prepared as tests 19-21 in steg-channel-test.
+
 ## Decision: no public salt stream
 
 The PNG mode derives everything from Argon2id(password, random salt) and
@@ -203,7 +316,7 @@ key unique per image.
 
 This replaces the proposal of a public "salt stream". If per-image Argon2id
 salting matters more than this distinguisher, the salt stream can be added
-in a v2 with a different domain string.
+in a later version with a different domain string.
 
 ## Threat model notes
 
@@ -280,17 +393,23 @@ DCTR results.
 ## Robustness evidence
 
 - `stegjpeg/replay_test.go` adds the coefficient changes the iPhone really
-  made (sent -> received, for each of the 8 real sends) to a new Go encode
-  of the same carrier, and decodes. Set `STEGJPEG_CHANNEL_DIR` to run it.
-  It encodes 1 byte, the largest payload of each short bucket above the
-  first (28, 60, 84 bytes) and the real message, each under its own
-  password. With 20 passwords per case and size, all 800 decode. The
-  parity-floor study above ran the same replay with 28,000 more trials.
+  made (sent -> received) to a new Go encode of the same carrier, and
+  decodes. Set `STEGJPEG_CHANNEL_DIR` to run it. Cases: the 8 sends 09-16
+  (carriers prepared with the old 8..247 mapping) and 3 real passes of
+  unmapped carriers (10, 08, 4-3; see "Carrier pixel range (v3)"). It
+  encodes 1 byte, the largest payload of each short bucket above the
+  first (28, 60, 84 bytes) and the real message (200 bytes for 08 and
+  4-3), each under its own password. v3, 20 passwords per case and size:
+  all 1,000 encodes decode; on case 10 sizes over its capacity (107) and
+  the passwords that find no configuration on that dark photo (half) are
+  skipped. The parity-floor study above ran the same replay (v2) with
+  28,000 more trials.
 - Simulated passes (`stegjpeg.Channel`) in `stegjpeg_test.go`.
 - A real send of a Go-made v1 image (test 17: 1,500 bytes in a 1280×960 photo)
   came back with 0.0003% of AC coefficients changed and decoded intact.
-  Test 18 (a 59-byte message in one 96 + 76 codeword, 672 changes) is
-  ready to send; it decodes after 2 simulated passes.
+  A v2 image (test 18: 59 bytes in one 96 + 76 codeword, 672 changes)
+  came back with 0.0014% of AC coefficients changed and decoded intact.
+  Tests 19-21 (v3, unmapped and `local` carriers) are ready to send.
 - Carriers near the clipping limit: `stegjpeg/clipping_test.go`
   (`STEGJPEG_CLIP_COVERS`), on the 12 BOSSbase covers where the prototype
   refused a 1-byte payload. With v1 (one full codeword, ~1,000 changes) 3
@@ -298,6 +417,9 @@ DCTR results.
   and `Capacity` reported 0 for 8. With v2 (~300 changes) all 12 take
   1 byte under all 3 passwords, and their `Capacity` is 60-107 bytes. On
   the real 1280 px carriers `Capacity` is unchanged (full codewords).
+  v3 on the same (mapped) covers: the same. Prepared again without the
+  mapping, 10 of the 12 have no capacity and are refused; the other two
+  take 28 and 60 bytes.
 - Decode time on a 1280×960 image (idle 32-thread machine): v2 43-53 ms,
   v1 45-58 ms, for right and wrong passwords and payloads from 1 to 300
   bytes; about half is Argon2id. Trying the 4 short buckets in each of the

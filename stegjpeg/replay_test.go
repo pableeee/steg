@@ -3,6 +3,7 @@ package stegjpeg
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,17 +30,30 @@ import (
 
 type replayCase struct {
 	name, carrier, sent, received, message string
+	// unmapped: the carrier was prepared without a pixel-range mapping
+	// (as Prepare does since v3). Such carriers have little capacity when
+	// they are dark or saturated, so sizes over Capacity are skipped and a
+	// password whose block order leaves no configuration (ErrTooSmooth)
+	// counts as skipped.
+	unmapped bool
 }
 
 var replayCases = []replayCase{
-	{"09", "", "send/ENVIAR_ESTA_09_mensaje.jpg", "received/09-phone.jpeg", ""},
-	{"10c", "proto/carriers/car10b.jpg", "send/ENVIAR_ESTA_10c_foto_monitor.jpg", "received/10c-phone.jpeg", "send/mensaje_10c.txt"},
-	{"11", "proto/carriers/car11.jpg", "send/ENVIAR_ESTA_11_cielo_techos.jpg", "received/11_cielo_techos.jpg.jpeg", "send/mensaje_11.bin"},
-	{"12", "proto/carriers/car12.jpg", "send/ENVIAR_ESTA_12_balcon_nublado.jpg", "received/12_balcon_nublado.jpg.jpeg", "send/mensaje_12.bin"},
-	{"13", "proto/carriers/car13.jpg", "send/ENVIAR_ESTA_13_tele_noche.jpg", "received/13_tele_noche.jpg.jpeg", "send/mensaje_13.bin"},
-	{"14", "proto/carriers/car14.jpg", "send/ENVIAR_ESTA_14_bici_baldosas.jpg", "received/14_bici_baldosas.jpg.jpeg", "send/mensaje_14.bin"},
-	{"15", "proto/carriers/car15.jpg", "send/ENVIAR_ESTA_15_piso_madera.jpg", "received/15_piso_madera.jpg.jpeg", "send/mensaje_15.bin"},
-	{"16", "proto/carriers/car16.jpg", "send/ENVIAR_ESTA_16_escalera_azul.jpg", "received/16_escalera_azul.jpg.jpeg", "send/mensaje_16.bin"},
+	{"09", "", "send/ENVIAR_ESTA_09_mensaje.jpg", "received/09-phone.jpeg", "", false},
+	{"10c", "proto/carriers/car10b.jpg", "send/ENVIAR_ESTA_10c_foto_monitor.jpg", "received/10c-phone.jpeg", "send/mensaje_10c.txt", false},
+	{"11", "proto/carriers/car11.jpg", "send/ENVIAR_ESTA_11_cielo_techos.jpg", "received/11_cielo_techos.jpg.jpeg", "send/mensaje_11.bin", false},
+	{"12", "proto/carriers/car12.jpg", "send/ENVIAR_ESTA_12_balcon_nublado.jpg", "received/12_balcon_nublado.jpg.jpeg", "send/mensaje_12.bin", false},
+	{"13", "proto/carriers/car13.jpg", "send/ENVIAR_ESTA_13_tele_noche.jpg", "received/13_tele_noche.jpg.jpeg", "send/mensaje_13.bin", false},
+	{"14", "proto/carriers/car14.jpg", "send/ENVIAR_ESTA_14_bici_baldosas.jpg", "received/14_bici_baldosas.jpg.jpeg", "send/mensaje_14.bin", false},
+	{"15", "proto/carriers/car15.jpg", "send/ENVIAR_ESTA_15_piso_madera.jpg", "received/15_piso_madera.jpg.jpeg", "send/mensaje_15.bin", false},
+	{"16", "proto/carriers/car16.jpg", "send/ENVIAR_ESTA_16_escalera_azul.jpg", "received/16_escalera_azul.jpg.jpeg", "send/mensaje_16.bin", false},
+	// Real passes of carriers without the range mapping: test 10 (dark
+	// photo, saturated screen; the prototype failed it before wet MCUs
+	// existed), the probe of test 08, and a plain q75 photo sent again
+	// with no payload (4-phone-2 -> 4-phone-3).
+	{"10", "proto/carriers/car10.jpg", "send/ENVIAR_ESTA_10_foto_monitor.jpg", "received/10-phone.jpeg", "", true},
+	{"08", "received/4-phone-2.jpeg", "probe/08_probe.jpg", "received/08-phone.jpeg", "", true},
+	{"4-3", "received/4-phone-2.jpeg", "received/4-phone-2.jpeg", "received/4-phone-3.jpeg", "", true},
 }
 
 func readJPEG(t *testing.T, path string) *jpegdct.Image {
@@ -117,7 +131,19 @@ func TestReplayRealChannel(t *testing.T) {
 				sizes = append(sizes, sh.k-Overhead)
 			}
 			sizes = append(sizes, msgSize)
+			capacity := -1
+			if tc.unmapped {
+				c, err := Capacity(carrier)
+				if err != nil {
+					t.Fatal(err)
+				}
+				capacity = c
+			}
 			for _, size := range sizes {
+				if capacity >= 0 && size > capacity {
+					t.Logf("case %s: %d bytes skipped (capacity %d)", tc.name, size, capacity)
+					continue
+				}
 				payload := make([]byte, size)
 				rand.Read(payload)
 				for trial := 0; trial < trials; trial++ {
@@ -125,6 +151,10 @@ func TestReplayRealChannel(t *testing.T) {
 					// permutations (where the channel's changes land) vary.
 					pass := []byte("replay-" + tc.name + "-" + strconv.Itoa(trial))
 					stego, info, err := Encode(carrier, payload, pass)
+					if tc.unmapped && errors.Is(err, ErrTooSmooth) {
+						t.Logf("case %s trial %d: %d bytes: skipped (%v)", tc.name, trial, size, err)
+						continue
+					}
 					if err != nil {
 						t.Errorf("case %s trial %d: %d bytes: encode: %v", tc.name, trial, size, err)
 						continue
