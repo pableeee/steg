@@ -68,7 +68,11 @@ bit-compatible with it.
      (v3)").
    - The sender picks the smallest L whose stream holds the codeword bytes
      it writes (ties go to the larger capacity), among the configurations
-     where segment shortfall erases at most 6% of the stream bytes.
+     where segment shortfall erases at most 6% of the stream bytes. If
+     none qualifies, a sender-only fallback accepts a configuration whose
+     stream holds the frame and where shortfall erases at most 25% of the
+     parity of each codeword actually written (erased bytes outside the
+     written codewords cost nothing); see "Dark photos" below.
    - The receiver tries all 36 configurations.
 5. **Error correction.** The stream bytes go through a keyed permutation
    and are cut into Reed-Solomon codewords over GF(256) (polynomial 0x11d,
@@ -272,6 +276,32 @@ TV-at-night photo (test 13, capacity 250 -> 84 bytes) 4 of 5 passwords
 tried for the real send. On the 12 BOSSbase covers near the clipping limit
 (`clipping_test.go`), prepared without the mapping, 10 have no capacity
 (they took 60-107 bytes with it); they are refused, not damaged.
+
+Dark photos (sender fallback, no format change). The 6% rule counts
+erased bytes over the whole stream, but a short message writes one
+codeword into part of it, and only erasures inside the written codewords
+spend parity. On the TV photo (test 13) the refused passwords had 7-8% of
+the stream erased but at most 20% of the written codeword's parity. So when
+no configuration passes the stream-wide rule, the encoder accepts one where
+every written codeword has at most 25% of its parity erased (fewest
+erasures first, then the smallest L); configurations that passed before are
+unchanged. While settling, the locked plan is kept up to 35%. The receiver
+derives the erasures from the segments either way. Results (20 passwords,
+encode then two Go Channel passes, decode):
+
+| Carrier | Before | After | Worst budget after 2 passes |
+|---|---|---|---|
+| Test 13 (TV at night), 1 / 28 / 60 / 84 B | 9 of 20 pass | 20 / 19 / 20 / 20 of 20 | 23-27% of parity |
+| Test 10 (monitor), 1 / 28 / 60 / 84 B | 19 of 20 | 20 of 20 each | 25-35% of parity |
+| 12 BOSSbase covers near clipping, 1 B, 10 passwords each | 2 covers usable | 5 covers usable, 41 of 120 encodes | every encode decoded |
+
+The remaining refusals are carriers with too few usable coefficients for
+even the smallest codeword. `Capacity` still uses the stream-wide rule, but
+when it finds nothing it now trial-encodes the short buckets, so it can
+report a short bucket the fallback reaches; it can still say 0 on carriers
+where only some passwords fit (the CLI does not refuse at 0). The real
+channel replay (20 trials per case, all cases including the unmapped ones)
+decodes every trial.
 
 Real channel. The replay data of the 8 sends 09-16 come from carriers
 prepared with the mapping, so for unmapped carriers it is only a proxy.

@@ -41,6 +41,10 @@ const (
 // the sender gives up its chosen configuration.
 const lockedErased = 2 * maxErased
 
+// lockedCodewordErased is the same limit per written codeword, as a share of
+// its parity (the counterpart of maxCodewordErased).
+const lockedCodewordErased = 0.35
+
 // domain strings: changing any of them is a format break.
 const (
 	argonSaltDomain = "github.com/pableeee/steg jpeg-channel v3 argon2id"
@@ -168,9 +172,12 @@ const capacityTrials = 5
 func trialCapacity(carrier *jpegdct.Image, tk keys) (int, error) {
 	g := newWetGrid(carrier)
 	y := carrier.Components[0].Blocks
-	p, ok := choosePlan(y, g.compute(y), g, tk.layout(len(y)), -1)
+	p, ok := choosePlan(y, g.compute(y), g, tk.layout(len(y)), -1, nil)
 	if !ok || p.capacity <= 0 {
-		return 0, nil
+		// No plan passes the stream-wide rule, but the encoder's fallback
+		// (choosePlan with a frameFit) may still place a short codeword:
+		// let the trial encodes of the short buckets decide.
+		p = plan{capacity: shortShapes[len(shortShapes)-1].k - Overhead}
 	}
 	settles := func(frameLen int) (bool, error) {
 		frame := make([]byte, frameLen)
@@ -320,6 +327,7 @@ func embed(carrier *jpegdct.Image, k keys, frame []byte, payloadLen int, seed [3
 	}
 
 	lay := k.layout(len(y0))
+	fit := &frameFit{shape: sh, ncw: ncw, bytesKey: k.bytes}
 	var locked plan
 	for attempt := 0; ; attempt++ {
 		if attempt == maxAttempts {
@@ -327,20 +335,22 @@ func embed(carrier *jpegdct.Image, k keys, frame []byte, payloadLen int, seed [3
 		}
 		// The configuration is chosen once, on the carrier's own wet mask.
 		// Later attempts keep it while the MCUs left clipping erase at most
-		// lockedErased of the stream: its codeword count does not depend on
+		// lockedErased of the stream, or lockedCodewordErased of a written
+		// codeword's parity: its codeword count does not depend on
 		// the mask, and re-choosing could drop a whole codeword of capacity
 		// for a few junk MCUs.
 		var p plan
 		if attempt > 0 {
 			segs := truncate(segments(y0, lay, wet, g, locked.seg), locked.L)
-			if erasedShare(segs, locked.L) <= lockedErased {
+			if erasedShare(segs, locked.L) <= lockedErased ||
+				fit.worstErased(segs, locked.L, locked.nbytes) <= fit.limit(lockedCodewordErased) {
 				p = locked
 				p.segs = segs
 			}
 		}
 		if p.segs == nil {
 			var ok bool
-			p, ok = choosePlan(y0, wet, g, lay, need)
+			p, ok = choosePlan(y0, wet, g, lay, need, fit)
 			if !ok {
 				if attempt > 0 {
 					// Only the blocks left clipping took the plans away.

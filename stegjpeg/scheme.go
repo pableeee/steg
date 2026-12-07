@@ -149,24 +149,36 @@ func truncate(full [][]int32, L int) [][]int32 {
 // streamBytes is the number of stream bytes of nseg segments of L bits.
 func streamBytes(nseg, L int) int { return nseg * L / 8 }
 
-// erasedShare is the share of stream bytes with a bit past its segment's
-// usable count.
-func erasedShare(segs [][]int32, L int) float64 {
-	nbytes := streamBytes(len(segs), L)
-	if nbytes == 0 {
-		return 1
-	}
-	bad := 0
-	for p := 0; p < nbytes; p++ {
+// erasedBytes marks the stream bytes with a bit past its segment's usable
+// count (the bytes erasedShare counts).
+func erasedBytes(segs [][]int32, L int) []bool {
+	out := make([]bool, streamBytes(len(segs), L))
+	for p := range out {
 		for bit := 0; bit < 8; bit++ {
 			b := p*8 + bit
 			if b%L >= len(segs[b/L]) {
-				bad++
+				out[p] = true
 				break
 			}
 		}
 	}
-	return float64(bad) / float64(nbytes)
+	return out
+}
+
+// erasedShare is the share of stream bytes with a bit past its segment's
+// usable count.
+func erasedShare(segs [][]int32, L int) float64 {
+	er := erasedBytes(segs, L)
+	if len(er) == 0 {
+		return 1
+	}
+	bad := 0
+	for _, e := range er {
+		if e {
+			bad++
+		}
+	}
+	return float64(bad) / float64(len(er))
 }
 
 // cwShape is a Reed-Solomon codeword size: k data bytes and p parity bytes.
@@ -270,20 +282,49 @@ type plan struct {
 // codewords take): the smallest L whose stream holds them, ties to the larger capacity (a
 // wet-mask disagreement costs up to L bits). Otherwise, or if none fits, the
 // largest capacity. ok is false when no configuration qualifies.
-func choosePlan(blocks []jpegdct.Block, wet []bool, g *wetGrid, lay *layout, need int) (plan, bool) {
-	var cands []plan
+//
+// With fit set (the encoder, which knows its frame), a configuration that
+// fails the stream-wide rule still qualifies if its stream holds the frame
+// and no codeword actually written gets more than maxCodewordErased of its
+// parity in erasures: erased bytes outside the written codewords cost
+// nothing. This fallback only runs when the stream-wide rule finds no plan,
+// so carriers that qualified before keep the same plan. It is sender-only:
+// the receiver derives the erasures from the segments either way.
+func choosePlan(blocks []jpegdct.Block, wet []bool, g *wetGrid, lay *layout, need int, fit *frameFit) (plan, bool) {
+	var cands, fallback []plan
+	var fallbackErased []int
 	for _, seg := range segSizes {
 		full := segments(blocks, lay, wet, g, seg)
 		for _, L := range bitBudgets {
 			segs := truncate(full, L)
 			c := capacityFor(len(segs), L)
-			if c > 0 && erasedShare(segs, L) <= maxErased {
-				cands = append(cands, plan{seg: seg, L: L, segs: segs, capacity: c, nbytes: streamBytes(len(segs), L)})
+			if c <= 0 {
+				continue
+			}
+			p := plan{seg: seg, L: L, segs: segs, capacity: c, nbytes: streamBytes(len(segs), L)}
+			if erasedShare(segs, L) <= maxErased {
+				cands = append(cands, p)
+			} else if fit != nil && p.nbytes >= need {
+				if e := fit.worstErased(segs, L, p.nbytes); e <= fit.limit(maxCodewordErased) {
+					fallback = append(fallback, p)
+					fallbackErased = append(fallbackErased, e)
+				}
 			}
 		}
 	}
 	if len(cands) == 0 {
-		return plan{}, false
+		if len(fallback) == 0 {
+			return plan{}, false
+		}
+		// Fewest erasures in the written codewords, then the smallest L.
+		best := 0
+		for i, c := range fallback {
+			if fallbackErased[i] < fallbackErased[best] ||
+				(fallbackErased[i] == fallbackErased[best] && c.L < fallback[best].L) {
+				best = i
+			}
+		}
+		return fallback[best], true
 	}
 	best := -1
 	if need >= 0 {
@@ -305,6 +346,39 @@ func choosePlan(blocks []jpegdct.Block, wet []bool, g *wetGrid, lay *layout, nee
 		}
 	}
 	return cands[best], true
+}
+
+// maxCodewordErased is the share of a written codeword's parity that segment
+// shortfall may erase under choosePlan's fallback rule; the rest is left for
+// the channel (real sends used up to about half of it, ADR-004).
+const maxCodewordErased = 0.25
+
+// frameFit is what the encoder knows of its frame: the codeword shape, how
+// many codewords it writes and the key of the stream byte permutation.
+type frameFit struct {
+	shape    cwShape
+	ncw      int
+	bytesKey [32]byte
+}
+
+// limit is share of the codeword parity, in bytes.
+func (f *frameFit) limit(share float64) int { return int(share * float64(f.shape.p)) }
+
+// worstErased is the largest number of erased bytes in any codeword the
+// frame writes into a stream of nbytes bytes.
+func (f *frameFit) worstErased(segs [][]int32, L, nbytes int) int {
+	er := erasedBytes(segs, L)
+	worst := 0
+	for _, cw := range codewordLayout(nbytes, f.bytesKey, f.shape.n())[:f.ncw] {
+		e := 0
+		for _, b := range cw {
+			if er[b] {
+				e++
+			}
+		}
+		worst = max(worst, e)
+	}
+	return worst
 }
 
 // subKey derives a 32-byte key for one use from the layout key.
