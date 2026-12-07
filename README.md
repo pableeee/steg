@@ -18,6 +18,8 @@
   - [Supplying the password](#supplying-the-password)
   - [Sender authentication](#sender-authentication)
   - [Decoy layer](#decoy-layer)
+  - [JPEG mode for WhatsApp (experimental)](#jpeg-mode-for-whatsapp-experimental)
+  - [JPEG mode for a Steam avatar (experimental)](#jpeg-mode-for-a-steam-avatar-experimental)
 - [Capacity](#capacity)
 - [Performance](#performance)
 - [Security design](#security-design)
@@ -394,6 +396,110 @@ steg capacity -i photo.png
 steg detect -i photo.png
 steg detect -i suspected_steg.png
 ```
+
+### JPEG mode for WhatsApp (experimental)
+
+WhatsApp re-encodes every photo, which destroys a PNG payload.
+`--channel whatsapp` writes a JPEG instead, with the payload in low-frequency
+luma DCT coefficients and Reed-Solomon error correction (one shortened
+codeword for short messages, RS(255, 143) codewords for longer ones), so
+that it survives the iPhone recipe (≤ 1280 px, quality 75, 4:2:0).
+
+```bash
+steg capacity -i photo.jpg                                    # JPEG input: JPEG mode estimate
+steg encode --channel whatsapp -i photo.jpg -f msg.txt -o send.jpg
+# send send.jpg as a photo; on the other side:
+steg decode -i received.jpeg -o msg.txt                       # a JPEG input is read in this mode
+```
+
+- **The input is prepared first.** The EXIF orientation is applied, the
+  photo is scaled to ≤ 1280 px and encoded at quality 75 with one
+  simulated channel pass. Pixel values are not touched (earlier versions
+  mapped them to 8..247, which a simple histogram test spots); blocks that
+  clip to black or white are skipped by both sides instead.
+- **`--prepared` skips preparation.** It reuses a JPEG that was already
+  prepared.
+- **Capacity is small.** About 84 bytes for a dark night photo, roughly
+  1-4 KB for typical photos (up to 3968 bytes at 1280 px). Photos with
+  large near-black, near-white or saturated areas lose the most. On the
+  darkest ones some passwords may still find no usable layout ("too few
+  usable coefficients"): try another password or another photo.
+- **Short messages are cheap.** A message of up to 84 bytes goes into one
+  shortened Reed-Solomon codeword sized to it: 4 size buckets (up to 4,
+  28, 60 and 84 bytes), about 315, 455, 680 and 850 changed coefficients.
+  The bucket also hides the exact length. Longer messages use full
+  codewords, about 1,000 changes per 143 bytes.
+- **Some photos cannot carry anything.** On a photo whose textured areas
+  border near-black or near-white ones, the changes can make blocks clip,
+  and the encoder fails with a clear error. `steg capacity` checks this
+  with trial encodes and reports "no reliable capacity" for such photos.
+  On the 10,000 BOSSbase test images (512 px, so smaller than a real
+  photo) 232 have no capacity.
+- **It is easy to detect.** Against a trained detector (DCTR features, FLD
+  ensemble, BOSSbase 512×512 grayscale, measured on the Python prototype
+  with the v1 format, where every payload wrote a whole codeword of about
+  1,000 changes), even a 1-byte payload is found with an error rate P_E of
+  0.076 (0.5 = guessing); 25% of capacity gives 0.011 and 50% or more about
+  0.001. Per change the scheme is as detectable as nsF5, so the cost is the
+  number of changes. Short codewords cut a 1-byte message from about 1,000
+  to about 320 changes. The current format (v3), measured end to end on
+  the same images: P_E 0.24 for 1 byte, 0.07 at 10% of capacity (67
+  bytes), 0.03 at 25% (169 bytes). Since v3 the carrier's pixel range is
+  left alone, which removes a simple histogram tell (P_E 0.19 with no
+  payload at all; 0.50 now).
+  The copy the recipient gets is as detectable as the one sent. At 1280 px
+  the same payload is spread over about 6× more coefficients, so short
+  messages should be harder to detect (extrapolated, not measured).
+  Details: ADR-004, "Detectability".
+- **What it does not have.** No deniable layers and no sender
+  authentication.
+- **Tested against the real channel.** The coefficient changes the iPhone
+  made on 11 real passes (8 sends of mapped carriers, 3 of unmapped ones),
+  replayed on new encodes at 1 byte, 28, 60, 84 bytes and the real message
+  size (20 passwords each), decode 1,000 of 1,000 times
+  (`stegjpeg/replay_test.go`; ADR-004). Four v3 images (tests 19-22, from
+  33 to 1,004 bytes, one a dark night photo) were sent from an iPhone
+  and all decoded, the worst codeword using 7-21% of its error-correction
+  budget. Go-made images of earlier formats
+  survived real iPhone sends (v1: 1,500 bytes; v2: 59 bytes); images of
+  those formats (v1, v2) no longer decode.
+
+Format, threat model and the reason there is no public salt:
+[`docs/adr-004-jpeg-channel.md`](docs/adr-004-jpeg-channel.md).
+
+### JPEG mode for a Steam avatar (experimental)
+
+Steam re-encodes every profile avatar to a 184×184 JPEG (quality 90,
+4:4:4). `--channel steam` writes an avatar whose payload survives that:
+
+```bash
+steg capacity --channel steam -i picture.png                  # 6,458 bytes, for any picture
+steg encode --channel steam -i picture.png -f file.bin -o avatar.jpg
+# upload avatar.jpg as the profile avatar; anyone can then fetch it:
+#   https://steamcommunity.com/profiles/<id>/?xml=1  ->  <avatarFull> ..._full.jpg
+steg decode -i downloaded_full.jpg -o file.bin                # recognised by its size and tables
+```
+
+- **The picture is prepared first.** Centre crop to a square, 184×184,
+  pixel range mapped to 12..243 (so that the changes do not clip, which is
+  what Steam's re-encoding would otherwise damage), quality 90.
+  `--prepared` reuses a JPEG that already has that form.
+- **Capacity is 6,458 bytes**, whatever the picture and the password: the
+  bits are the parities of the 70,357 high-frequency coefficients that
+  Steam's pass leaves nearly untouched, under RS(255, 191).
+- **`encode` checks that it will survive.** It simulates Steam's
+  re-encoding and refuses to write an image that would not decode with
+  margin. That can happen with a payload near the limit on a picture with
+  large saturated or pure black and white areas.
+- **It is not hidden from anyone who looks.** The carrier's histogram and
+  coefficient parities give it away; only the password protects the
+  content. No deniable layers, no sender authentication.
+- **Tested on real uploads**, downloaded again from the profile: 4,346
+  bytes came back with 40 wrong bytes in 5,865 before error correction
+  (736 were correctable).
+  Only the `_full.jpg` avatar works; the smaller sizes are resampled.
+
+Measurements and format: ADR-004, "Steam avatar channel".
 
 ---
 

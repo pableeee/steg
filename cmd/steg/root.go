@@ -173,7 +173,7 @@ func init() {
 	decodeCmd.MarkFlagRequired("output_file")
 
 	capacityCmd.Flags().StringVarP(
-		&capacityFlags.inputImage, "input_image", "i", "", "Image to measure (PNG, BMP, TIFF).",
+		&capacityFlags.inputImage, "input_image", "i", "", "Image to measure (PNG, BMP, TIFF; a JPEG selects the WhatsApp JPEG mode, --channel steam the Steam avatar one).",
 	)
 	capacityCmd.MarkFlagRequired("input_image")
 
@@ -528,6 +528,12 @@ func writeSecretFile(path string, data []byte) (err error) {
 }
 
 func runEncode() error {
+	if jpegFlags.channel != "" {
+		return runEncodeJPEG()
+	}
+	if jpegFlags.prepared {
+		return fmt.Errorf("--prepared only applies with --channel")
+	}
 	if bitsPerChannel < 1 || bitsPerChannel > 8 {
 		return fmt.Errorf("--bits-per-channel must be between 1 and 8, got %d", bitsPerChannel)
 	}
@@ -700,6 +706,10 @@ func checkEncodeSizes(src image.Image, payload, decoy []byte, withDecoy, authent
 }
 
 func runDecode() error {
+	// An unreadable input is reported by the PNG path, after its flag checks.
+	if isJPEG, _ := isJPEGFile(decoderFlags.inputFile); isJPEG {
+		return runDecodeJPEG()
+	}
 	if bitsPerChannel < 1 || bitsPerChannel > 8 {
 		return fmt.Errorf("--bits-per-channel must be between 1 and 8, got %d", bitsPerChannel)
 	}
@@ -741,6 +751,9 @@ func runDecode() error {
 }
 
 func runCapacity() error {
+	if isJPEG, _ := isJPEGFile(capacityFlags.inputImage); isJPEG || jpegFlags.capacityChannel != "" {
+		return runCapacityJPEG(capacityFlags.inputImage)
+	}
 	src, err := decodeImage(capacityFlags.inputImage)
 	if err != nil {
 		return err
