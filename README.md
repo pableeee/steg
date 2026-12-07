@@ -19,6 +19,7 @@
   - [Sender authentication](#sender-authentication)
   - [Decoy layer](#decoy-layer)
   - [JPEG mode for WhatsApp (experimental)](#jpeg-mode-for-whatsapp-experimental)
+  - [JPEG mode for a Steam avatar (experimental)](#jpeg-mode-for-a-steam-avatar-experimental)
 - [Capacity](#capacity)
 - [Performance](#performance)
 - [Security design](#security-design)
@@ -465,6 +466,40 @@ steg decode -i received.jpeg -o msg.txt                       # a JPEG input is 
 
 Format, threat model and the reason there is no public salt:
 [`docs/adr-004-jpeg-channel.md`](docs/adr-004-jpeg-channel.md).
+
+### JPEG mode for a Steam avatar (experimental)
+
+Steam re-encodes every profile avatar to a 184×184 JPEG (quality 90,
+4:4:4). `--channel steam` writes an avatar whose payload survives that:
+
+```bash
+steg capacity --channel steam -i picture.png                  # 6,458 bytes, for any picture
+steg encode --channel steam -i picture.png -f file.bin -o avatar.jpg
+# upload avatar.jpg as the profile avatar; anyone can then fetch it:
+#   https://steamcommunity.com/profiles/<id>/?xml=1  ->  <avatarFull> ..._full.jpg
+steg decode -i downloaded_full.jpg -o file.bin                # recognised by its size and tables
+```
+
+- **The picture is prepared first.** Centre crop to a square, 184×184,
+  pixel range mapped to 12..243 (so that the changes do not clip, which is
+  what Steam's re-encoding would otherwise damage), quality 90.
+  `--prepared` reuses a JPEG that already has that form.
+- **Capacity is 6,458 bytes**, whatever the picture and the password: the
+  bits are the parities of the 70,357 high-frequency coefficients that
+  Steam's pass leaves nearly untouched, under RS(255, 191).
+- **`encode` checks that it will survive.** It simulates Steam's
+  re-encoding and refuses to write an image that would not decode with
+  margin. That can happen with a payload near the limit on a picture with
+  large saturated or pure black and white areas.
+- **It is not hidden from anyone who looks.** The carrier's histogram and
+  coefficient parities give it away; only the password protects the
+  content. No deniable layers, no sender authentication.
+- **Tested on real uploads**, downloaded again from the profile: 4,346
+  bytes came back with 40 wrong bytes in 5,865 before error correction
+  (736 were correctable).
+  Only the `_full.jpg` avatar works; the smaller sizes are resampled.
+
+Measurements and format: ADR-004, "Steam avatar channel".
 
 ---
 

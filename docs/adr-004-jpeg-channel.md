@@ -500,3 +500,103 @@ DCTR results.
   v1 45-58 ms, for right and wrong passwords and payloads from 1 to 300
   bytes; about half is Argon2id. Trying the 4 short buckets in each of the
   36 configurations adds no measurable time.
+
+## Steam avatar channel
+
+`steg encode --channel steam` writes a Steam profile avatar. It is a second,
+much simpler scheme in the same package (`stegjpeg/steam.go`), with its own
+format; nothing above applies to it except the frame (length XOR mask,
+16-byte salt, AES-256-GCM) and the Argon2id key derivation.
+
+**The channel.** Steam stores an avatar as a 184×184 baseline JPEG, IJG
+quality 90, 4:4:4, and re-encodes every upload, also a file that already
+has exactly that form. Measured by uploading an avatar in which 9,940 of
+the 40,111 nonzero AC coefficients had been moved by ±1 and comparing what
+Steam serves back (`_full.jpg`) coefficient by coefficient:
+
+| Quantization step | Nonzero coefficients changed by Steam | Zeros changed |
+|---|---|---|
+| 2 | 55% | 26% |
+| 3 | 32% | 16% |
+| 4 | 21-33% | 10-13% |
+| 5 | 11-19% | 2-10% |
+| 7-9 | 3-8% | 1.5-3% |
+| 10-12 | 2-4% | 0-1% |
+| 13 and up | 0-2% | 0-0.5% |
+
+Almost every change is ±1. The DC coefficients move in 55-73% of the
+blocks, so they are not used. 85% of the ±1 changes made before the upload
+came back intact.
+
+**Clipping is nearly all of the remaining error.** In a simulated pass
+(libjpeg, quality 90, 4:4:4) of an image carrying 2.5 KB in the
+coefficients with step ≥ 13, 1,268 of the 1,295 parity errors were in the
+375 blocks (of 529) with 20 or more samples at 0 or 255 after decoding;
+the other 154 blocks had 27 between them. With the carrier's pixel range
+mapped to 12..243 before encoding the same payload came back with at most
+2 wrong bytes per 255-byte codeword instead of 54.
+
+**Scheme.**
+
+1. *Carrier* (`PrepareSteam`): centre crop to a square, scale to 184×184
+   (Catmull-Rom), map every RGB sample v to 12 + v·231/255, encode as Steam
+   does (JFIF YCbCr, 4:4:4, IJG quality 90 tables). The package has its own
+   forward DCT for this because `image/jpeg` always writes 4:2:0.
+2. *Positions*: every AC coefficient whose quantization step is ≥ 13, in
+   the three components: 27 per luma block and 53 per chroma block, 70,357
+   in all. They depend only on the tables, never on the picture, so the
+   receiver cannot lose sync. Their order is a ChaCha8 Fisher-Yates shuffle
+   keyed by SHA-256(blocks key ‖ domain string).
+3. *Bits*: a stream bit is the parity of its coefficient. A wrong parity is
+   fixed by moving the coefficient one step towards zero, or to ±1 at
+   random if it is zero.
+4. *Stream*: the frame of the WhatsApp mode (4-byte masked length, salt,
+   ciphertext and tag, random padding) cut into RS(255, 191) codewords,
+   written one after the other. The decoder reads the first codeword, takes
+   the length from it and reads as many more as the frame needs.
+5. *Capacity*: 34 codewords, 34 · 191 − 36 = 6,458 bytes, for every picture
+   and password.
+
+`decode` recognises a Steam avatar by its form (`IsSteamCarrier`: size,
+sampling, tables) and tries this scheme first, then the WhatsApp one.
+`encode` also passes the result through `SteamChannel`, a simulation of the
+re-encoding, and refuses to write an image that does not decode from it
+with at least half of the Reed-Solomon margin left.
+
+**Real uploads.** Three, of the same avatar picture (pixel art, dark, with
+saturated colours), each downloaded again from the profile and decoded:
+
+| Upload | Payload | Codewords | Carrier range | Worst codeword (wrong bytes / correctable) | Simulated |
+|---|---|---|---|---|---|
+| prototype, RS(255, 95) | 729 B | 9 | unmapped | 35 / 80 | 233 bytes corrected in all, against 230 real |
+| prototype, RS(255, 191) | 2,550 B | 14 | 12..243 | 1 / 32 (1 wrong byte in 3,570) | 0 |
+| this code (`steg encode --channel steam`) | 4,346 B | 23 | 12..243 | 40 wrong bytes in 5,865 in all, of 736 correctable | 35 |
+
+The prototype used the positions and parities of this scheme with another
+key derivation and frame, so its two images do not decode with this code;
+their measurements are about the channel. The third row is an image written
+by the CLI and decoded by it after the download. The simulation (`SteamChannel`, or
+libjpeg at quality 90) is not Steam's encoder, whose output differs from
+libjpeg's in 1-4% of the coefficients of the same input, but it predicted
+the damage on both uploads.
+
+**Limits.**
+
+- *Detectability is not a goal.* The carrier has no sample near 0 or 255,
+  which is what "Carrier pixel range (v3)" removed from the WhatsApp mode
+  because a histogram test finds it, and the parities of 70,357 known-step
+  coefficients carry the payload. Anyone who suspects the mode can test for
+  it; only the password protects the content.
+- *Near-full payloads on harsh pictures.* The mapping leaves 12 levels of
+  headroom. On a synthetic picture with pure red, blue, black and white
+  areas and hard edges, a full carrier (6,458 bytes, about 35,000 changes)
+  still clips enough in the saturated areas to exceed the margin; 2.5 KB on
+  the same picture survives two passes (`TestSteamRoundTrip`). `encode`
+  catches this with the simulated pass.
+- *The picture changes.* Contrast drops slightly (black becomes 12) and the
+  changes add grain: about 5,900 changed coefficients per KB of payload.
+- *One channel recipe.* If Steam changes the size, quality or sampling of
+  avatars, `IsSteamCarrier` stops matching what it serves and the constants
+  need another look. Other sizes Steam derives from the avatar
+  (`_medium.jpg`, 64 px; 32 px) are resampled and carry nothing.
+

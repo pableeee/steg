@@ -173,7 +173,7 @@ func init() {
 	decodeCmd.MarkFlagRequired("output_file")
 
 	capacityCmd.Flags().StringVarP(
-		&capacityFlags.inputImage, "input_image", "i", "", "Image to measure (PNG, BMP, TIFF; a JPEG selects the WhatsApp JPEG mode).",
+		&capacityFlags.inputImage, "input_image", "i", "", "Image to measure (PNG, BMP, TIFF; a JPEG selects the WhatsApp JPEG mode, --channel steam the Steam avatar one).",
 	)
 	capacityCmd.MarkFlagRequired("input_image")
 

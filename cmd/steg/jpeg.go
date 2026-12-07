@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,9 +19,21 @@ import (
 // JPEG channel mode (experimental): `encode --channel whatsapp` writes a
 // JPEG whose payload survives WhatsApp's recompression (package stegjpeg,
 // docs/adr-004-jpeg-channel.md); `decode` recognises a JPEG input by its
-// magic bytes and reads it with the same scheme.
+// magic bytes and reads it with the same scheme. `--channel steam` writes
+// a Steam profile avatar (184x184, quality 90, 4:4:4) instead; `decode`
+// recognises one by its size and quantization tables.
 
-const channelWhatsApp = "whatsapp"
+const (
+	channelWhatsApp = "whatsapp"
+	channelSteam    = "steam"
+)
+
+func checkChannel(c string) error {
+	if c != channelWhatsApp && c != channelSteam {
+		return fmt.Errorf(`unknown --channel %q: the channels are "whatsapp" and "steam"`, c)
+	}
+	return nil
+}
 
 var jpegFlags = struct {
 	channel, capacityChannel string
@@ -33,11 +47,11 @@ var encodeFlagSet, decodeFlagSet *pflag.FlagSet
 func init() {
 	encodeFlagSet, decodeFlagSet = encodeCmd.Flags(), decodeCmd.Flags()
 	encodeCmd.Flags().StringVar(&jpegFlags.channel, "channel", "",
-		`write a JPEG that survives a messaging channel (experimental; only "whatsapp"); the output must be .jpg/.jpeg`)
+		`write a JPEG that survives a recompressing channel (experimental): "whatsapp", or "steam" for a Steam profile avatar; the output must be .jpg/.jpeg`)
 	encodeCmd.Flags().BoolVar(&jpegFlags.prepared, "prepared", false,
 		"with --channel: use the input JPEG's coefficients as the carrier, without preparing it again")
 	capacityCmd.Flags().StringVar(&jpegFlags.capacityChannel, "channel", "",
-		`report the capacity for a channel mode instead ("whatsapp"; implied by a JPEG input)`)
+		`report the capacity for a channel mode instead ("whatsapp", implied by a JPEG input, or "steam")`)
 	capacityCmd.Flags().BoolVar(&jpegFlags.capacityPrep, "prepared", false,
 		"with a JPEG input: measure it as is, without preparing it")
 }
@@ -59,10 +73,28 @@ func isJPEGFile(path string) (bool, error) {
 // loadJPEGCarrier returns the carrier for the JPEG channel mode: the input
 // prepared by stegjpeg (EXIF orientation, resize, margin, q75, one simulated
 // pass), or with prepared the input JPEG's coefficients as they are.
-func loadJPEGCarrier(path string, prepared bool) (*jpegdct.Image, error) {
+func loadJPEGCarrier(path string, prepared bool, channel string) (*jpegdct.Image, error) {
 	isJPEG, err := isJPEGFile(path)
 	if err != nil {
 		return nil, err
+	}
+	if channel == channelSteam && !prepared {
+		// Centre crop, 184x184, pixel range mapped, quality 90, 4:4:4. EXIF
+		// orientation is not applied: an avatar is rarely a camera file.
+		var src image.Image
+		if isJPEG {
+			f, err := os.Open(path)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			if src, err = jpeg.Decode(f); err != nil {
+				return nil, err
+			}
+		} else if src, err = decodeImage(path); err != nil {
+			return nil, err
+		}
+		return stegjpeg.PrepareSteam(src), nil
 	}
 	if prepared {
 		if !isJPEG {
@@ -100,8 +132,8 @@ func checkJPEGOutputExt(path string) error {
 // checkJPEGEncodeFlags rejects the PNG-mode options the JPEG mode does not
 // support, rather than ignoring them.
 func checkJPEGEncodeFlags() error {
-	if jpegFlags.channel != channelWhatsApp {
-		return fmt.Errorf(`unknown --channel %q: the only channel is "whatsapp"`, jpegFlags.channel)
+	if err := checkChannel(jpegFlags.channel); err != nil {
+		return err
 	}
 	f := encodeFlagSet
 	for _, name := range []string{"deniable", "decoy-input", "decoy-password", "auth-key", "to", "to-github",
@@ -117,13 +149,16 @@ func runEncodeJPEG() error {
 	if err := checkJPEGEncodeFlags(); err != nil {
 		return err
 	}
-	carrier, err := loadJPEGCarrier(encoderFlags.inputImage, jpegFlags.prepared)
+	carrier, err := loadJPEGCarrier(encoderFlags.inputImage, jpegFlags.prepared, jpegFlags.channel)
 	if err != nil {
 		return err
 	}
 	payload, err := os.ReadFile(encoderFlags.inputMessage)
 	if err != nil {
 		return err
+	}
+	if jpegFlags.channel == channelSteam {
+		return encodeSteam(carrier, payload)
 	}
 	// The exact capacity depends on the password's block order (Argon2id);
 	// the estimate can differ from it by about one codeword (143 bytes), so
@@ -155,6 +190,46 @@ func runEncodeJPEG() error {
 	return nil
 }
 
+// encodeSteam is the Steam avatar branch of runEncodeJPEG. Besides the usual
+// verification of the written file, the image must decode after a simulated
+// pass through Steam with at least half of the Reed-Solomon margin left.
+func encodeSteam(carrier *jpegdct.Image, payload []byte) error {
+	capacity, err := stegjpeg.SteamCapacity(carrier)
+	if err != nil {
+		return err
+	}
+	if len(payload) > capacity {
+		return fmt.Errorf("payload of %d bytes does not fit: a Steam avatar holds %d bytes", len(payload), capacity)
+	}
+	pass, err := resolvePassword(encoderFlags.key, true)
+	if err != nil {
+		return err
+	}
+	stego, info, err := stegjpeg.EncodeSteam(carrier, payload, pass)
+	if err != nil {
+		return err
+	}
+	sim, err := stegjpeg.SteamChannel(stego)
+	if err != nil {
+		return err
+	}
+	got, dinfo, derr := stegjpeg.DecodeSteam(sim, pass)
+	budget := info.Codewords * stegjpeg.SteamParity / 2
+	if derr != nil || !bytes.Equal(got, payload) || dinfo.Corrected > budget/2 {
+		return fmt.Errorf("the image would not survive Steam's re-encoding with enough margin "+
+			"(simulated pass: %d bytes to correct, at most %d wanted); use a smaller payload or a picture "+
+			"with fewer saturated or pure black and white areas; output not written", dinfo.Corrected, budget/2)
+	}
+	if err := writeVerifiedJPEG(encoderFlags.outputImage, stego, pass, payload); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "wrote %s: Steam avatar, %d of %d bytes used (%d codewords of %d+%d bytes; "+
+		"%d coefficients changed; a simulated re-encoding left %d bytes to correct, of %d correctable)\n",
+		encoderFlags.outputImage, len(payload), info.Capacity, info.Codewords, 255-stegjpeg.SteamParity,
+		stegjpeg.SteamParity, info.Changed, dinfo.Corrected, budget)
+	return nil
+}
+
 // decodeJPEGFile is the single JPEG-mode decode path, shared by `decode` and
 // encode verification.
 func decodeJPEGFile(path string, pass []byte) ([]byte, error) {
@@ -165,6 +240,13 @@ func decodeJPEGFile(path string, pass []byte) ([]byte, error) {
 	m, err := jpegdct.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
+	}
+	// A Steam avatar is recognised by its form. If nothing is found in it,
+	// it may still be a WhatsApp-mode image that happens to have that form.
+	if stegjpeg.IsSteamCarrier(m) {
+		if b, _, err := stegjpeg.DecodeSteam(m, pass); !errors.Is(err, stegjpeg.ErrNothingFound) {
+			return b, err
+		}
 	}
 	b, _, err := stegjpeg.Decode(m, pass)
 	return b, err
@@ -227,12 +309,26 @@ func runDecodeJPEG() error {
 }
 
 func runCapacityJPEG(path string) error {
-	if c := jpegFlags.capacityChannel; c != "" && c != channelWhatsApp {
-		return fmt.Errorf(`unknown --channel %q: the only channel is "whatsapp"`, c)
+	if c := jpegFlags.capacityChannel; c != "" {
+		if err := checkChannel(c); err != nil {
+			return err
+		}
 	}
-	carrier, err := loadJPEGCarrier(path, jpegFlags.capacityPrep)
+	carrier, err := loadJPEGCarrier(path, jpegFlags.capacityPrep, jpegFlags.capacityChannel)
 	if err != nil {
 		return err
+	}
+	if jpegFlags.capacityChannel == channelSteam {
+		c, err := stegjpeg.SteamCapacity(carrier)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s — Steam avatar mode (experimental): %d × %d px, quality %d, 4:4:4\n\n"+
+			"  %s bytes, whatever the picture and the password. Overhead %d B (length, salt,\n"+
+			"  AES-GCM tag) is already deducted. A payload near the limit may still be refused\n"+
+			"  at encode time if the picture has large saturated or pure black and white areas.\n",
+			filepath.Base(path), carrier.Width, carrier.Height, stegjpeg.SteamQuality, formatBytes(c), stegjpeg.Overhead)
+		return nil
 	}
 	c, err := stegjpeg.Capacity(carrier)
 	if err != nil {

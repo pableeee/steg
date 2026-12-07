@@ -100,3 +100,76 @@ func TestJPEGChannelRejects(t *testing.T) {
 	}
 	assertOnlyFiles(t, dir, "photo.png", "payload.bin", "big.bin")
 }
+
+func TestSteamChannelCLI(t *testing.T) {
+	dir := t.TempDir()
+	carrier := filepath.Join(dir, "pic.png")
+	writeCarrier(t, carrier, texturedRGBA(400, 300, 3)) // not square, not 184: prepared by encode
+	msg, payload := writePayload(t, dir, 2500, 3)
+	out := filepath.Join(dir, "avatar.jpg")
+
+	if _, err := executeCLI(t, "encode", "--channel", "steam", "-i", carrier, "-f", msg, "-o", out, "-p", testPass); err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	got := filepath.Join(dir, "got.bin")
+	if _, err := executeCLI(t, "decode", "-i", out, "-o", got, "-p", testPass); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if b, _ := os.ReadFile(got); !bytes.Equal(b, payload) {
+		t.Fatal("decoded payload differs")
+	}
+
+	// The avatar is a carrier: --prepared keeps its coefficients, and a JPEG
+	// input without it is prepared again.
+	for i, extra := range [][]string{{"--prepared"}, {}} {
+		o := filepath.Join(dir, []string{"again1.jpg", "again2.jpg"}[i])
+		args := append([]string{"encode", "--channel", "steam", "-i", out, "-f", msg, "-o", o, "-p", "other"}, extra...)
+		t.Run(o, func(t *testing.T) { // executeCLI resets the flags when the subtest ends
+			if _, err := executeCLI(t, args...); err != nil {
+				t.Fatalf("encode %v: %v", extra, err)
+			}
+		})
+	}
+
+	bad := filepath.Join(dir, "bad.bin")
+	if _, err := executeCLI(t, "decode", "-i", out, "-o", bad, "-p", "wrong"); err == nil {
+		t.Fatal("wrong password decoded")
+	}
+	if _, err := os.Stat(bad); err == nil {
+		t.Fatal("wrong password left an output file")
+	}
+	if _, err := executeCLI(t, "capacity", "--channel", "steam", "-i", carrier); err != nil {
+		t.Fatalf("capacity: %v", err)
+	}
+
+	// A WhatsApp-mode image is still decoded as one.
+	wa := filepath.Join(dir, "wa.jpg")
+	small, smallPayload := filepath.Join(dir, "small.bin"), []byte("hello")
+	if err := os.WriteFile(small, smallPayload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeCLI(t, "encode", "--channel", "whatsapp", "-i", carrier, "-f", small, "-o", wa, "-p", testPass); err != nil {
+		t.Fatalf("encode whatsapp: %v", err)
+	}
+	if _, err := executeCLI(t, "decode", "-i", wa, "-o", got, "-p", testPass); err != nil {
+		t.Fatalf("decode whatsapp: %v", err)
+	}
+	if b, _ := os.ReadFile(got); !bytes.Equal(b, smallPayload) {
+		t.Fatal("WhatsApp payload differs")
+	}
+
+	// Too large, and a --prepared input that is not an avatar.
+	big := filepath.Join(dir, "big.bin")
+	if err := os.WriteFile(big, make([]byte, 7000), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeCLI(t, "encode", "--channel", "steam", "-i", carrier, "-f", big, "-o", filepath.Join(dir, "o.jpg"), "-p", testPass); err == nil || !strings.Contains(err.Error(), "does not fit") {
+		t.Fatalf("oversized payload: %v", err)
+	}
+	t.Run("prepared non-avatar", func(t *testing.T) {
+		if _, err := executeCLI(t, "encode", "--channel", "steam", "--prepared", "-i", wa, "-f", msg, "-o", filepath.Join(dir, "o.jpg"), "-p", testPass); err == nil || !strings.Contains(err.Error(), "not a Steam avatar carrier") {
+			t.Fatalf("--prepared on a non-avatar: %v", err)
+		}
+	})
+	assertOnlyFiles(t, dir, "pic.png", "payload.bin", "avatar.jpg", "got.bin", "again1.jpg", "again2.jpg", "wa.jpg", "small.bin", "big.bin")
+}
