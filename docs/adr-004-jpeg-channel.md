@@ -427,10 +427,30 @@ DCTR results.
   within noise of v2 (split std 0.002-0.003), and even the whole-segment
   order, which spreads changes over all blocks, gains only 0.005-0.006,
   less than the prototype study's 0.015 estimate, at twice the RS budget
-  on the real replay (see "Slot order (v3)"). The DCTR effect of dropping
-  the range mapping was not measured here; the prototype study found
-  DCTR barely sees the mapping (P_E 0.42), while the pixel-extreme test
-  does (0.18), which v3 removes.
+  on the real replay (see "Slot order (v3)"). The rows above use mapped
+  covers; the shipped v3 end to end is the next table.
+
+- **v3 end to end** (covers from v3's own `PrepareImage`, no range
+  mapping; 9,732 images: 232 covers have capacity 0 and 234 refuse even
+  1 byte). The pixel-extreme test is the share of decoded luma pixels
+  at ≤ 4 or ≥ 251, one threshold fitted on half the images.
+
+| Payload | Bytes (median) | Changes (median) | P_E | nsF5 twin | Pixel-extreme test |
+|---|---|---|---|---|---|
+| 1 byte | 1 | 319 | 0.236 | 0.275 | 0.500 |
+| 10% of capacity | 67 | 811 | 0.073 | 0.103 | 0.499 |
+| 25% | 169 | 2,014 | 0.030 | 0.044 | 0.499 |
+
+  Controls: cover vs one more `Channel` pass 0.487 (P_FA 0.40, P_MD
+  0.58: Go's `PrepareImage` output is close to, but not exactly, a fixed
+  point of `Channel`); unmapped vs mapped covers 0.417 with DCTR and 0.190
+  with the pixel-extreme test. So dropping the mapping removed the only
+  first-order tell and did not change DCTR (1 byte: 0.236 against 0.237
+  on mapped covers). The 10% and 25% rows are not comparable with the
+  mapped rows: median capacity fell from 850 to 536 bytes, so the same
+  share is fewer bytes and fewer changes, and the nsF5 twins moved the
+  same way (0.075 -> 0.103, 0.017 -> 0.044). At the same number of
+  changes the scheme stays somewhat more detectable than uniform nsF5.
 
 - **Ideas, untested:** syndrome coding inside the RS layer;
   content-adaptive costs. (Keyed positions and local range mapping were
@@ -455,7 +475,17 @@ DCTR results.
   came back with 0.0003% of AC coefficients changed and decoded intact.
   A v2 image (test 18: 59 bytes in one 96 + 76 codeword, 672 changes)
   came back with 0.0014% of AC coefficients changed and decoded intact.
-  Tests 19-21 (v3, unmapped and `local` carriers) are ready to send.
+  Tests 19-22 (v3) all decoded intact after a real iPhone send. Worst RS
+  budget per codeword, before -> after the send:
+
+  | Test | Carrier | Codewords | Budget |
+  |---|---|---|---|
+  | 19 | sky photo, no mapping, 1 short codeword | 120 + 94 | 8 -> 17 of 94 |
+  | 20 | TV at night, no mapping | 96 + 76 | 8 -> 16 of 76 |
+  | 21 | sky photo, `local` mapping | 120 + 94 | 5 -> 15 of 94 |
+  | 22 | tiles, no mapping, 1,004 bytes | 8 × (143 + 112) | 6 -> 8 of 112 |
+
+  The phone changed 0.09-0.42% of the luma coefficients.
 - Carriers near the clipping limit: `stegjpeg/clipping_test.go`
   (`STEGJPEG_CLIP_COVERS`), on the 12 BOSSbase covers where the prototype
   refused a 1-byte payload. With v1 (one full codeword, ~1,000 changes) 3
