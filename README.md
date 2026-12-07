@@ -1102,3 +1102,7 @@ Read the payload from stdin and write to stdout so `steg` composes with
 - **Lossless WebP support** — extend format support beyond PNG, BMP, and TIFF.
 - **Streaming decode** — avoid loading the full payload into memory for large files.
 - **16-bit image depth** — exploit the extra bits-per-channel available in 16-bit PNG/TIFF carriers.
+
+---
+
+<sub>P.S. The author's avatar is a valid steg image. Nothing to see there, really.</sub>
