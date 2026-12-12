@@ -494,9 +494,7 @@ steg decode -i downloaded_full.jpg -o file.bin                # recognised by it
 - **It is not hidden from anyone who looks.** The carrier's histogram and
   coefficient parities give it away; only the password protects the
   content. No deniable layers, no sender authentication.
-- **Tested on real uploads**, downloaded again from the profile: 4,346
-  bytes came back with 40 wrong bytes in 5,865 before error correction
-  (736 were correctable).
+- **Tested on real uploads**, downloaded again from the profile.
   Only the `_full.jpg` avatar works; the smaller sizes are resampled.
 
 Measurements and format: ADR-004, "Steam avatar channel".

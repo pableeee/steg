@@ -563,22 +563,12 @@ sampling, tables) and tries this scheme first, then the WhatsApp one.
 re-encoding, and refuses to write an image that does not decode from it
 with at least half of the Reed-Solomon margin left.
 
-**Real uploads.** Three, of the same avatar picture (pixel art, dark, with
-saturated colours), each downloaded again from the profile and decoded:
-
-| Upload | Payload | Codewords | Carrier range | Worst codeword (wrong bytes / correctable) | Simulated |
-|---|---|---|---|---|---|
-| prototype, RS(255, 95) | 729 B | 9 | unmapped | 35 / 80 | 233 bytes corrected in all, against 230 real |
-| prototype, RS(255, 191) | 2,550 B | 14 | 12..243 | 1 / 32 (1 wrong byte in 3,570) | 0 |
-| this code (`steg encode --channel steam`) | 4,346 B | 23 | 12..243 | 40 wrong bytes in 5,865 in all, of 736 correctable | 35 |
-
-The prototype used the positions and parities of this scheme with another
-key derivation and frame, so its two images do not decode with this code;
-their measurements are about the channel. The third row is an image written
-by the CLI and decoded by it after the download. The simulation (`SteamChannel`, or
-libjpeg at quality 90) is not Steam's encoder, whose output differs from
-libjpeg's in 1-4% of the coefficients of the same input, but it predicted
-the damage on both uploads.
+**Real uploads.** The scheme was checked on real uploads: an image written
+by the CLI, uploaded as an avatar, downloaded again from the profile and
+decoded, using about a twentieth of the error correction available. The
+simulation (`SteamChannel`, or libjpeg at quality 90) is not Steam's
+encoder, whose output differs from libjpeg's in 1-4% of the coefficients of
+the same input, but it predicted the damage closely.
 
 **Limits.**
 
