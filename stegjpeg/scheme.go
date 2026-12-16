@@ -98,9 +98,9 @@ func newLayout(nblocks int, blocksKey, slotsKey [32]byte) *layout {
 // shifts only the ones after it, and an MCU whose wet flag flips in the
 // channel shifts only the blocks after it in the segment. Ordering the
 // whole segment by slot priority puts nearly every block in reach of the
-// first L, so a wet flip anywhere in the segment desyncs it; on the real
-// iPhone replay that doubled the Reed-Solomon budget on the photos with
-// most wet flips (ADR-004).
+// first L, so a wet flip anywhere in the segment desyncs it; on the replay
+// of recorded channel changes that doubled the Reed-Solomon budget on the
+// carriers with most wet flips (ADR-004).
 func segments(blocks []jpegdct.Block, lay *layout, wet []bool, g *wetGrid, seg int) [][]int32 {
 	type cand struct {
 		prio uint64

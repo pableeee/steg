@@ -9,10 +9,9 @@ input). The format may still change.
 Hide a payload in a photo sent through WhatsApp on iPhone, which re-encodes
 every image: it resizes to at most 1280 px, re-encodes at IJG quality 75 with
 4:2:0 chroma and sends a progressive JPEG. The PNG mode cannot survive this:
-the channel rewrites every pixel. The scheme is a port of the Python
-prototype in the steg-channel-test folder (`proto/wa.py`). The prototype
-decoded intact on 8 of 8 real iPhone sends. The Go port is not
-bit-compatible with it.
+the channel rewrites every pixel. The scheme is a port of an earlier Python
+prototype, which was checked on real sends through the channel. The Go port
+is not bit-compatible with it.
 
 ## Scheme
 
@@ -142,59 +141,47 @@ about 320 / 460 / 700 / 860 for the four short buckets, 1 to 3% more.
   count changes would at most learn the bucket (the change count grows
   with n), never the exact length.
 - **Format version:** the layout of a frame now depends on its length, so
-  the domain strings moved to `v2`. v1 images (one real send, test 17)
-  no longer decode.
+  the domain strings moved to `v2`. v1 images no longer decode.
 
 ### Choosing the parity floor (real-channel replay)
 
-Method: `stegjpeg/replay_test.go`'s replay of the coefficient changes the
-iPhone made on the 8 real sends, on new encodes with a random layout key
-per trial (so the channel's changes land on different codeword bytes).
+Method: `stegjpeg/replay_test.go`'s replay of recorded channel changes
+(the coefficient differences between a file as sent and the same file as
+received through the real channel), on new encodes with a random layout
+key per trial (so the channel's changes land on different codeword bytes).
 For each trial the exact RS budget a codeword needs (erasures + 2 *
 errors, counted against the codeword that was written, so it is known
 even past p) is divided by p. The rule was: the worst trial must stay at
 or below about 60% of p. Short codewords have more variance than full
 ones, so the target is the maximum, not the mean.
 
-The smallest bucket (k = 40), 1-byte payloads, 1,000 trials per case,
-worst budget / p:
+The smallest bucket (k = 40), 1-byte payloads, 1,000 trials per recorded
+pass:
 
-| Case | p = 32 (ratio only) | p = 40 | p = 48 |
+| | p = 32 (ratio only) | p = 40 | p = 48 |
 |---|---|---|---|
-| 09 | 0.375 | 0.350 | 0.354 |
-| 10c | 0.500 | 0.375 | 0.333 |
-| 11 | 0.562 | 0.475 | 0.458 |
-| 12 | 0.062 | 0.050 | 0.042 |
-| 13 | **0.625** | 0.450 | 0.458 |
-| 14 | 0.125 | 0.100 | 0.125 |
-| 15 | 0.281 | 0.275 | 0.250 |
-| 16 | 0.188 | 0.150 | 0.167 |
+| worst budget / p, over all passes | **0.625** | 0.475 | 0.458 |
 | changes (median) | 283 | 315 | 347 |
 
-The ratio alone (p = 32) went past the target in case 13 (20 of 32).
-p = 40 brings the worst to 0.475; p = 48 buys almost nothing more for 32
-more changes. Hence the floor of 40.
+The ratio alone (p = 32) went past the target on one recorded pass (20 of
+32). p = 40 brings the worst to 0.475; p = 48 buys almost nothing more for
+32 more changes. Hence the floor of 40.
 
-The final table, 500 trials per case and bucket, worst budget / p (no
-trial failed):
+The final check, 500 trials per recorded pass and bucket, worst budget / p
+of each pass, as the range over the passes (no trial failed):
 
-| Case | k 40 (1 B) | k 64 (28 B) | k 96 (60 B) | k 120 (84 B) | full, 300 B (3 codewords) |
+| | k 40 (1 B) | k 64 (28 B) | k 96 (60 B) | k 120 (84 B) | full, 300 B (3 codewords) |
 |---|---|---|---|---|---|
-| 09 | 0.300 | 0.333 | 0.250 | 0.245 | 0.259 |
-| 10c | 0.375 | 0.373 | 0.329 | 0.330 | 0.375 |
-| 11 | 0.450 | 0.451 | 0.355 | 0.362 | 0.357 |
-| 12 | 0.050 | 0.039 | 0.026 | 0.021 | 0.018 |
-| 13 | 0.500 | 0.431 | 0.434 | 0.511 | over capacity |
-| 14 | 0.100 | 0.078 | 0.053 | 0.085 | 0.071 |
-| 15 | 0.300 | 0.275 | 0.303 | 0.234 | 0.250 |
-| 16 | 0.150 | 0.118 | 0.105 | 0.085 | 0.089 |
+| worst budget / p | 0.050-0.500 | 0.039-0.451 | 0.026-0.434 | 0.021-0.511 | 0.018-0.375 |
+
+(The full-codeword column leaves out carriers that do not hold 300 bytes.)
 
 Proportional parity holds up: the short buckets' tails are the same order
-as the full codeword's. The worst short-codeword trial is 0.511 (case 13,
-the dark night photo, k = 120). Means are 0.00-0.21 of p everywhere.
-Caveats: 8 real sends, one phone; the replay reuses the phone's changes
-for the original sends on new encodes, which is close to but not exactly
-what the phone would do to the new image.
+as the full codeword's. The worst short-codeword trial is 0.511 (k = 120).
+Means are 0.00-0.21 of p everywhere. Caveats: few recorded passes, one
+device; the replay reuses the changes recorded for the original files on
+new encodes, which is close to but not exactly what the channel would do
+to the new image.
 
 ## Slot order (v3)
 
@@ -213,23 +200,24 @@ Two orders were tried; the one shipped keeps the blocks in segment order:
   segment's blocks, but it puts nearly every block within reach of the
   first L, so an MCU whose wet flag flips in the channel desyncs the
   segment wherever it is. In v2 only a flip among the segment's first
-  blocks mattered. The real sends have 0-29 wet flips each (case 11: 29,
-  13: 11, 16: 9), and on the replay (20 passwords per case and size) this
-  order doubled the RS budget on those photos (case 11, 1 byte: median 17
-  of 40 against 6; case 13, 166 bytes: median 94 of 112 against 51, with one
+  blocks mattered. The recorded passes have 0-29 wet flips each, and on the
+  replay (20 passwords per case and size) this order doubled the RS budget
+  on the carriers with most flips (1 byte: median 17 of 40 against 6; a
+  longer message in full codewords: median 94 of 112 against 51, with one
   failed decode).
 - **Within each block by priority** (shipped). Robustness is the same as
-  v2: 160 of 160 replays decode, with the same budgets (case 11, 1 byte:
-  median 7, max 14; case 13, 166 bytes: median 54, max 79).
+  v2: every replay decodes, with the same budgets (on the same carriers,
+  1 byte: median 7, max 14 of 40; full codewords: median 54, max 79 of
+  112).
 
 The change is a format break: the domain strings moved to `v3`; v2 images
-(test 18) no longer decode.
+no longer decode.
 
 ## Carrier pixel range (v3)
 
 v1 and v2 mapped every pixel value to 8..247 before encoding the carrier,
-because the iPhone rewrites blocks with clipped pixels (test 10 of the
-prototype failed on a dark photo with a saturated screen). The mapping
+because the iPhone rewrites blocks with clipped pixels (the prototype
+failed on a carrier with clipped areas before it had wet MCUs). The mapping
 empties both ends of the histogram, and a one-number test (the share of
 decoded luma pixels <= 4 or >= 251, threshold learned on half the images)
 separates mapped carriers from plain ones with P_E 0.18 on 2,000 BOSSbase
@@ -263,7 +251,7 @@ Robustness and capacity (v3 code; 3 passwords at 1 byte and one at 25% of
 capacity per image; round trips through two `Channel` passes and through
 two PIL quality-75 passes, the prototype's simulator):
 
-| Variant | Real photos (8): capacity median / p10, wet MCUs (mean) | BOSSbase (300): capacity median / p10, share with none, wet MCUs (mean) | ErrClipping | Round trips |
+| Variant | Real 1280 px photos: capacity median / p10, wet MCUs (mean) | BOSSbase (300): capacity median / p10, share with none, wet MCUs (mean) | ErrClipping | Round trips |
 |---|---|---|---|---|
 | linear | 2252 / 450 B, 22% | 822 / 393 B, 1.0%, 3% | 0 | all |
 | none | 1466 / 100 B, 39% | 822 / 250 B, 1.7%, 14% | 0 | all |
@@ -275,17 +263,17 @@ No encode failed with `ErrClipping` and every encode decoded after both
 simulators. The cost of `none` is capacity on photos with dark or
 saturated areas, and on such photos some passwords find no configuration
 at all (`ErrTooSmooth`, a clean refusal before any change): the 1-byte
-encodes refused 15 of 900 BOSSbase trials against 9 with the mapping, 3
-of 24 on the real photos (all on the dark photo of test 10), and on the
-TV-at-night photo (test 13, capacity 250 -> 84 bytes) 4 of 5 passwords
-tried for the real send. On the 12 BOSSbase covers near the clipping limit
+encodes refused 15 of 900 BOSSbase trials against 9 with the mapping, and
+a few on the real photos, all on dark carriers, where capacity can drop to
+a single short codeword and most passwords can be refused. On the
+12 BOSSbase covers near the clipping limit
 (`clipping_test.go`), prepared without the mapping, 10 have no capacity
 (they took 60-107 bytes with it); they are refused, not damaged.
 
 Dark photos (sender fallback, no format change). The 6% rule counts
 erased bytes over the whole stream, but a short message writes one
 codeword into part of it, and only erasures inside the written codewords
-spend parity. On the TV photo (test 13) the refused passwords had 7-8% of
+spend parity. On such a carrier the refused passwords had 7-8% of
 the stream erased but at most 20% of the written codeword's parity. So when
 no configuration passes the stream-wide rule, the encoder accepts one where
 every written codeword has at most 25% of its parity erased (fewest
@@ -296,8 +284,7 @@ encode then two Go Channel passes, decode):
 
 | Carrier | Before | After | Worst budget after 2 passes |
 |---|---|---|---|
-| Test 13 (TV at night), 1 / 28 / 60 / 84 B | 9 of 20 pass | 20 / 19 / 20 / 20 of 20 | 23-27% of parity |
-| Test 10 (monitor), 1 / 28 / 60 / 84 B | 19 of 20 | 20 of 20 each | 25-35% of parity |
+| Dark real carriers, 1 / 28 / 60 / 84 B | 9-19 of 20 pass | 19-20 of 20 | 23-35% of parity |
 | 12 BOSSbase covers near clipping, 1 B, 10 passwords each | 2 covers usable | 5 covers usable, 41 of 120 encodes | every encode decoded |
 
 The remaining refusals are carriers with too few usable coefficients for
@@ -308,23 +295,21 @@ where only some passwords fit (the CLI does not refuse at 0). The real
 channel replay (20 trials per case, all cases including the unmapped ones)
 decodes every trial.
 
-Real channel. The replay data of the 8 sends 09-16 come from carriers
-prepared with the mapping, so for unmapped carriers it is only a proxy.
-Three real iPhone passes of carriers that had no mapping exist and are now
-replay cases: test 10 (the dark photo the prototype failed before wet MCUs
-existed), the probe of test 08, and a plain quality-75 photo sent again
-(4-phone-2 -> 4-phone-3). With wet MCUs all of them decode, with the same
-budgets as the mapped cases (worst trial 25 of 94 at 84 bytes, 29 of 112
-at 200 bytes); their wet flags flipped in 2 MCUs each, against 0-29 for
-the mapped sends. Applying the mapped sends' deltas to unmapped carriers
-of the same photos (the proxy) also decodes in every trial.
+Real channel. Most of the replay data comes from carriers prepared with
+the mapping, so for unmapped carriers it is only a proxy. A few recorded
+passes of carriers that had no mapping exist and are replay cases too.
+With wet MCUs all of them decode, with the same budgets as the mapped
+cases (worst trial 25 of 94 at 84 bytes, 29 of 112 at 200 bytes); their
+wet flags flipped in 2 MCUs each, against 0-29 for the mapped ones.
+Applying the mapped passes' deltas to unmapped carriers of the same photos
+(the proxy) also decodes in every trial.
 
 Decision: no mapping. It is the only variant without the first-order
 tell, and the real passes of unmapped carriers show the wet-MCU rule is
 enough. The price is capacity on dark or saturated photos and more
 password-dependent refusals there. `local` is the fallback (P_E 0.22 on
-the pixel test, the capacity of the mapping); real sends of both are
-prepared as tests 19-21 in steg-channel-test.
+the pixel test, the capacity of the mapping); both were later checked on
+real sends (see "Robustness evidence").
 
 ## Decision: no public salt stream
 
@@ -374,7 +359,7 @@ in a later version with a different domain string.
 
 ## Detectability
 
-The table below was measured on the Python prototype (`proto/wa.py`, v1
+The table below was measured on the Python prototype (v1
 format: every payload writes a whole codeword), whose changes are the
 same as this package's (same slots, ±1 rule, wet-MCU rule and range
 mapping). Detector: DCTR features with an FLD ensemble, trained and tested
@@ -500,34 +485,27 @@ differences the conclusions rest on, which stand.
 
 ## Robustness evidence
 
-- `stegjpeg/replay_test.go` adds the coefficient changes the iPhone really
-  made (sent -> received) to a new Go encode of the same carrier, and
-  decodes. Set `STEGJPEG_CHANNEL_DIR` to run it. Cases: the 8 sends 09-16
-  (carriers prepared with the old 8..247 mapping) and 3 real passes of
-  unmapped carriers (10, 08, 4-3; see "Carrier pixel range (v3)"). It
-  encodes 1 byte, the largest payload of each short bucket above the
-  first (28, 60, 84 bytes) and the real message (200 bytes for 08 and
-  4-3), each under its own password. v3, 20 passwords per case and size:
-  all 1,000 encodes decode; on case 10 sizes over its capacity (107) and
-  the passwords that find no configuration on that dark photo (half) are
-  skipped. The parity-floor study above ran the same replay (v2) with
-  28,000 more trials.
+- `stegjpeg/replay_test.go` adds recorded channel changes (the
+  coefficient differences between a file as sent and the same file as
+  received through the real channel) to a new Go encode of the same
+  carrier, and decodes. Set `STEGJPEG_CHANNEL_DIR` to a folder with such
+  recordings and a `replay_cases.txt` manifest (format in the test file)
+  to run it. The cases cover carriers prepared with the old 8..247 mapping
+  and unmapped ones (see "Carrier pixel range (v3)"). It encodes 1 byte,
+  the largest payload of each short bucket above the first (28, 60, 84
+  bytes) and a longer message in full codewords, each under its own
+  password. v3, 20 passwords per case and size: every encode decodes;
+  on unmapped carriers, sizes over the capacity and passwords that find no
+  configuration are skipped. The parity-floor study above ran the same
+  replay (v2) with many more trials.
 - Simulated passes (`stegjpeg.Channel`) in `stegjpeg_test.go`.
-- A real send of a Go-made v1 image (test 17: 1,500 bytes in a 1280×960 photo)
-  came back with 0.0003% of AC coefficients changed and decoded intact.
-  A v2 image (test 18: 59 bytes in one 96 + 76 codeword, 672 changes)
-  came back with 0.0014% of AC coefficients changed and decoded intact.
-  Tests 19-22 (v3) all decoded intact after a real iPhone send. Worst RS
-  budget per codeword, before -> after the send:
-
-  | Test | Carrier | Codewords | Budget |
-  |---|---|---|---|
-  | 19 | sky photo, no mapping, 1 short codeword | 120 + 94 | 8 -> 17 of 94 |
-  | 20 | TV at night, no mapping | 96 + 76 | 8 -> 16 of 76 |
-  | 21 | sky photo, `local` mapping | 120 + 94 | 5 -> 15 of 94 |
-  | 22 | tiles, no mapping, 1,004 bytes | 8 × (143 + 112) | 6 -> 8 of 112 |
-
-  The phone changed 0.09-0.42% of the luma coefficients.
+- Images made by the Go encoder in every format version (v1, v2, v3) were
+  checked on real sends and decoded intact. The v1 and v2 images came back
+  with 0.0003-0.0014% of their AC coefficients changed. The v3 checks
+  covered short and full codewords, carriers without a mapping and one
+  with the `local` mapping; the channel changed 0.09-0.42% of the luma
+  coefficients, and the worst codeword needed 7-21% of its parity after
+  the pass (5-11% before it).
 - Carriers near the clipping limit: `stegjpeg/clipping_test.go`
   (`STEGJPEG_CLIP_COVERS`), on the 12 BOSSbase covers where the prototype
   refused a 1-byte payload. With v1 (one full codeword, ~1,000 changes) 3
@@ -552,9 +530,9 @@ format; nothing above applies to it except the frame (length XOR mask,
 
 **The channel.** Steam stores an avatar as a 184×184 baseline JPEG, IJG
 quality 90, 4:4:4, and re-encodes every upload, also a file that already
-has exactly that form. Measured by uploading an avatar in which 9,940 of
-the 40,111 nonzero AC coefficients had been moved by ±1 and comparing what
-Steam serves back (`_full.jpg`) coefficient by coefficient:
+has exactly that form. Measured on real uploads, comparing what Steam
+serves back (`_full.jpg`) with the uploaded file coefficient by
+coefficient:
 
 | Quantization step | Nonzero coefficients changed by Steam | Zeros changed |
 |---|---|---|
@@ -567,8 +545,8 @@ Steam serves back (`_full.jpg`) coefficient by coefficient:
 | 13 and up | 0-2% | 0-0.5% |
 
 Almost every change is ±1. The DC coefficients move in 55-73% of the
-blocks, so they are not used. 85% of the ±1 changes made before the upload
-came back intact.
+blocks, so they are not used. When coefficients of a file are moved by
+±1 before uploading, about 85% of those changes come back intact.
 
 **Clipping is nearly all of the remaining error.** In a simulated pass
 (libjpeg, quality 90, 4:4:4) of an image carrying 2.5 KB in the

@@ -421,8 +421,9 @@ steg decode -i received.jpeg -o msg.txt                       # a JPEG input is 
   clip to black or white are skipped by both sides instead.
 - **`--prepared` skips preparation.** It reuses a JPEG that was already
   prepared.
-- **Capacity is small.** About 84 bytes for a dark night photo, roughly
-  1-4 KB for typical photos (up to 3968 bytes at 1280 px). Photos with
+- **Capacity is small.** A very dark photo may hold only one short codeword
+  (up to 84 bytes); typical photos hold roughly 1-4 KB (up to 3968 bytes
+  at 1280 px). Photos with
   large near-black, near-white or saturated areas lose the most. On the
   darkest ones some passwords may still find no usable layout ("too few
   usable coefficients"): try another password or another photo.
@@ -458,10 +459,10 @@ steg decode -i received.jpeg -o msg.txt                       # a JPEG input is 
   Details: ADR-004, "Detectability".
 - **What it does not have.** No deniable layers and no sender
   authentication.
-- **Tested against the real channel.** The coefficient changes the iPhone
-  made on 11 real passes (8 sends of mapped carriers, 3 of unmapped ones),
-  replayed on new encodes at 1 byte, 28, 60, 84 bytes and the real message
-  size (20 passwords each), decode 1,000 of 1,000 times
+- **Tested against the real channel.** Recorded channel changes (the
+  coefficient differences between files as sent and as received, for
+  mapped and unmapped carriers), replayed on new encodes at 1 byte, 28,
+  60, 84 bytes and a longer message (20 passwords each), decode every time
   (`stegjpeg/replay_test.go`; ADR-004). Images of the current format (v3)
   were also checked on real sends and decoded, the worst codeword using
   7-21% of its error-correction budget. Images of the earlier formats

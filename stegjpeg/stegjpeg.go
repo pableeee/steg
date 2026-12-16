@@ -1,8 +1,8 @@
 // Package stegjpeg hides an encrypted payload in the quantized luma DCT
 // coefficients of a JPEG so that it survives recompression by a messaging
 // channel; it targets WhatsApp on iPhone (resize to <= 1280 px, IJG quality
-// 75, 4:2:0). It is the Go port of the prototype in steg-channel-test
-// (proto/wa.py). Format and threat model: docs/adr-004-jpeg-channel.md.
+// 75, 4:2:0). It is the Go port of an earlier Python prototype. Format and
+// threat model: docs/adr-004-jpeg-channel.md.
 //
 // Experimental: the format may change, a trained detector finds it (see
 // "Detectability" in the ADR), and there are no deniable layers or sender

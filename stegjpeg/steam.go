@@ -31,8 +31,8 @@ import (
 //     keyed by the password;
 //   - protects the stream with RS(255, 191) codewords.
 //
-// With the mapping, a real upload of 14 codewords came back with 1 wrong
-// byte in 3,570. The price is the one ADR-004 describes for the WhatsApp
+// With the mapping, real uploads decoded with a small part of the error
+// correction used (ADR-004). The price is the one ADR-004 describes for the WhatsApp
 // mode's old mapping: an image with no pixel near 0 or 255 is unusual, and
 // the parities of about 70,000 coefficients are easy to test. This mode
 // makes no claim of being undetectable.
