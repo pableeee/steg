@@ -369,14 +369,17 @@ A decoder accepts any `L ≤ cap + 4`; it does not require `L = cap + 4`.
 paddedBlock = LE32(R) ‖ payload ‖ crypto/rand bytes      // length paddedSize(R, cap)
 ```
 
-The block length is the smallest power of two that is at least `4 + R` and at
-least `MinPaddedBlock = 64`, unless that bucket exceeds `cap + 4`, in which
-case it is `cap + 4` (the carrier is filled completely). As implemented:
+The block length is the smallest power of two that is at least `4 + R + 16`
+and at least `MinPaddedBlock = 64`, unless that bucket exceeds `cap + 4`, in which
+case it is `cap + 4` (the carrier is filled completely). The 16 bytes are
+room for a sender tag (`AuthTagSize`, section 8.1), kept in every block,
+tagged or not, so the block length depends on `R` only and never reveals a
+tag. As implemented:
 
 ```
 paddedSize(R, cap):
     full   = cap + 4
-    need   = R + 4
+    need   = R + 4 + 16              // AuthTagSize
     bucket = MinPaddedBlock          // 64
     while bucket < need and bucket < full:
         bucket = bucket × 2
@@ -386,21 +389,25 @@ paddedSize(R, cap):
 
 Examples:
 
-| `R` (bytes) | `4 + R` | `L` (with `cap + 4 ≥ L`) |
+| `R` (bytes) | `4 + R + 16` | `L` (with `cap + 4 ≥ L`) |
 |---|---|---|
-| 0 … 60 | ≤ 64 | 64 |
-| 61 … 124 | 65 … 128 | 128 |
-| 125 | 129 | 256 |
-| 4092 | 4096 | 4096 |
-| 4093 | 4097 | 8192 |
-| 8188 | 8192 | 8192 |
-| 8189 | 8193 | 16384 |
+| 0 … 44 | ≤ 64 | 64 |
+| 45 … 108 | 65 … 128 | 128 |
+| 109 | 129 | 256 |
+| 4076 | 4096 | 4096 |
+| 4077 | 4097 | 8192 |
+| 8172 | 8192 | 8192 |
+| 8173 | 8193 | 16384 |
+
+A block of `L` bytes therefore holds payloads of up to `L − 20` bytes: 44,
+108, 236, 492, 1,004, 2,028, 4,076, …
 
 If the bucket does not fit, `L = cap + 4`: for example any payload on a
 carrier with `cap + 4 < 64` (such as 16 × 16 at the defaults, `cap = 40`),
 or a 600,000-byte payload when `cap + 4` lies between 600,004 and 1,048,575.
 A bucket exactly equal to `cap + 4` is the same thing. Since `R ≤ cap`, the
-result always satisfies `4 + R ≤ L ≤ cap + 4`.
+result always satisfies `4 + R ≤ L ≤ cap + 4`; only a full fill can leave
+fewer than 16 bytes after the payload.
 
 If `R > cap` encode fails ("payload too large"). If `cap ≤ 0` encode fails
 ("image too small to hold any payload"). The padding is encrypted like
@@ -410,11 +417,12 @@ everything else, so on the image it is indistinguishable from payload.
 
 **Files:** `steg/auth.go`, `sshkey/` (design: `docs/adr-003-deniable-sender-auth.md`)
 
-An authenticated encode (`EncodeAuth`) reserves the first 16 bytes of the
-padding for a sender tag:
+Every block is sized with room for a 16-byte sender tag (section 8). An
+authenticated encode (`EncodeAuth`) writes the tag over the first 16 bytes of
+the padding; the block length is the same as without it:
 
 ```
-paddedBlock = LE32(R) ‖ payload ‖ tag[16] ‖ crypto/rand bytes   // length paddedSize(R + 16, cap)
+paddedBlock = LE32(R) ‖ payload ‖ tag[16] ‖ crypto/rand bytes   // length paddedSize(R, cap)
 
 ss      = X25519(senderPriv, recipientPub) = X25519(recipientPriv, senderPub)
 authKey = HKDF-SHA256(ikm = ss, salt = randomSalt (16 B, section 3),
@@ -705,8 +713,9 @@ Earlier builds padded every payload to the whole carrier, which hid the payload
 size completely (a 1-byte and a 500 KB payload produced the same disturbance)
 but made the disturbance always maximal: a 31-byte text changed 87.5% of the
 pixels of a 1024×1536 photo. Padding to a power-of-two bucket keeps part of
-the size-hiding: above the floor the bucket is less than twice the length an
-unpadded block would need, and below it every payload looks the same.
+the size-hiding: above the floor the bucket is less than twice `4 + R + 16`
+(length prefix, payload and room for a sender tag), and every payload of up
+to 44 bytes gets the floor block and looks the same.
 
 The floor is `MinPaddedBlock = 64` bytes. A first version used 4096, which
 made every payload up to 4,092 bytes look alike but wrote 4 KiB even for one
@@ -753,7 +762,8 @@ analysis detect. Matching moves a value by ±1 at random, which crosses pair
 boundaries half the time and leaves the pair structure intact. On a 1024×1536
 photo filled to capacity, chi-square p went from 0.13–0.95 to 0.0000 on every
 channel and RS asymmetry from about −0.043 to between −0.0015 and +0.0014;
-`steg detect` changed from `LIKELY_STEGO` to `CLEAN`. This defeats those two
+`steg detect` changed from `LIKELY_STEGO` to `NO_ALERT` (labelled `CLEAN` at
+the time). This defeats those two
 detectors only. Modern steganalysis (histogram characteristic-function
 attacks, rich models such as SRM with a trained classifier) detects LSB
 matching at high embedding rates, especially in smooth regions; adaptive
@@ -786,7 +796,7 @@ chunk without coordinating cipher state.
 
 | Issue | Severity | Notes |
 |---|---|---|
-| Statistical steganalysis | Medium | At `bpc = 1` LSB matching defeats chi-square and RS analysis (`steg detect` reads `CLEAN` even at full capacity on a natural photo). It does not make the image undetectable: modern detectors (characteristic-function attacks, SRM-type rich models with a trained classifier) detect LSB matching at high embedding rates, especially in smooth regions. At `bpc ≥ 2` the encoder uses replacement, which chi-square and RS flag at high embedding rates. RS is noisier on small images (below roughly 512×512). |
+| Statistical steganalysis | Medium | At `bpc = 1` LSB matching defeats chi-square and RS analysis (`steg detect` reads `NO_ALERT` even at full capacity on a natural photo). It does not make the image undetectable: modern detectors (characteristic-function attacks, SRM-type rich models with a trained classifier) detect LSB matching at high embedding rates, especially in smooth regions. At `bpc ≥ 2` the encoder uses replacement, which chi-square and RS flag at high embedding rates. RS is noisier on small images (below roughly 512×512). |
 | Payload size bucketed, not hidden | Low | `L` reveals the payload size to within a factor of two (section 8), from the 64-byte floor up: below 4 KiB the buckets are 64, 128, 256, … rather than one 4 KiB block as in earlier builds. It is encrypted, but the embedding rate, which an analyst can estimate, grows with it; at these small rates that estimate is hard to make. Full-fill payloads hide their size completely. |
 | Secret order ineffective at full fill | Info | When `L = cap + 4` every pixel carries data, so the keyed order hides nothing about where the data is. With a smaller bucket it selects which pixels are touched. |
 | Output not reproducible | Info | The salt and the LSB-matching directions come from `crypto/rand`, so the same input encodes to a different image each time. |

@@ -292,6 +292,12 @@ the full layout, unchanged):
 | 0.2 | 0.094 | 0.049 | 0.096 |
 | 0.4 | 0.048 | 0.020 | 0.049 |
 
+The rates are the requested ones. The encoder writes whole padding buckets,
+so each row is the block whose rate is closest: 256, 2,048, 4,096, 8,192 and
+16,384 bytes in the full layout, which writes 0.009, 0.064, 0.127, 0.252 and
+0.502 bpp. The grouped columns use the same blocks (the whole group in the
+last row), so the comparison within a row is like for like.
+
 A grouped payload now changes twice the pixels and is detected like a lone
 payload of twice the rate: deniability costs a factor of 2 in embedding rate.
 The full layout does not pay it and offers no deniability, which is why

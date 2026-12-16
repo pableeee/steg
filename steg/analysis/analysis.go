@@ -32,6 +32,7 @@ type ChiSquareResult struct {
 // negative under LSB embedding; values below RSSuspiciousAsymmetry are flagged.
 type RSResult struct {
 	Channel    string
+	Groups     int     // pixel groups analysed; 0 = the test could not run (width < 4)
 	Rm, Sm     float64 // regular/singular fractions under positive mask
 	Rnm, Snm   float64 // regular/singular fractions under negative mask
 	Asymmetry  float64 // Rm - Rnm; < RSSuspiciousAsymmetry = suspicious
@@ -39,10 +40,23 @@ type RSResult struct {
 }
 
 // Result is the combined detection output for an image.
+//
+// Verdict counts flags over the applicable results only:
+//
+//   - INCONCLUSIVE: no test could be evaluated (Applicable == 0).
+//   - NO_ALERT: at least one test ran and none flagged the image.
+//   - SUSPICIOUS: some, but not all, of the applicable tests flagged it.
+//   - LIKELY_STEGO: every applicable test flagged it.
+//
+// NO_ALERT is a statement about these two tests, not about the image: both
+// look for LSB replacement and do not see LSB matching.
 type Result struct {
 	ChiSquare []ChiSquareResult
 	RS        []RSResult
-	Verdict   string // "CLEAN", "SUSPICIOUS", or "LIKELY_STEGO"
+	Verdict   string // "INCONCLUSIVE", "NO_ALERT", "SUSPICIOUS", or "LIKELY_STEGO"
+	// Applicable is how many of the test × channel results could be
+	// evaluated at all (chi-square with DF >= 1, RS with Groups > 0).
+	Applicable int
 }
 
 // Analyze runs both the chi-square and RS analysis on img and returns a
@@ -50,31 +64,38 @@ type Result struct {
 func Analyze(img image.Image) Result {
 	cs := ChiSquare(img)
 	rs := RSAnalysis(img)
-	return Result{
-		ChiSquare: cs,
-		RS:        rs,
-		Verdict:   verdict(cs, rs),
-	}
+	v, n := verdict(cs, rs)
+	return Result{ChiSquare: cs, RS: rs, Verdict: v, Applicable: n}
 }
 
-func verdict(cs []ChiSquareResult, rs []RSResult) string {
-	hits, total := 0, len(cs)+len(rs)
+func verdict(cs []ChiSquareResult, rs []RSResult) (string, int) {
+	hits, applicable := 0, 0
 	for _, r := range cs {
+		if r.DF < 1 {
+			continue
+		}
+		applicable++
 		if r.Suspicious {
 			hits++
 		}
 	}
 	for _, r := range rs {
+		if r.Groups == 0 {
+			continue
+		}
+		applicable++
 		if r.Suspicious {
 			hits++
 		}
 	}
 	switch {
+	case applicable == 0:
+		return "INCONCLUSIVE", 0
 	case hits == 0:
-		return "CLEAN"
-	case hits < total:
-		return "SUSPICIOUS"
+		return "NO_ALERT", applicable
+	case hits < applicable:
+		return "SUSPICIOUS", applicable
 	default:
-		return "LIKELY_STEGO"
+		return "LIKELY_STEGO", applicable
 	}
 }

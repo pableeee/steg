@@ -217,8 +217,8 @@ func PrepareSteam(img image.Image) *jpegdct.Image {
 }
 
 // SteamChannel simulates Steam storing an avatar: decode to RGB and encode
-// again at 184x184, quality 90, 4:4:4. It is an approximation; on the real
-// uploads of ADR-004 it predicted the number of corrected bytes closely.
+// again at 184x184, quality 90, 4:4:4. It is an approximation: it
+// reproduces clipping damage only (ADR-004).
 func SteamChannel(m *jpegdct.Image) (*jpegdct.Image, error) {
 	px, err := jpegdct.Pixels(m)
 	if err != nil {

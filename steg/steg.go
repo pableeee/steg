@@ -336,8 +336,8 @@ func CapacityForDims(w, h, bitsPerChannel, channels int) int {
 }
 
 // MinPaddedBlock is the smallest padded block the encoder writes when the
-// carrier can hold more: every payload of up to MinPaddedBlock-4 bytes looks
-// the same.
+// carrier can hold more: every payload of up to MinPaddedBlock-4-AuthTagSize
+// bytes (44) looks the same.
 //
 // It is small on purpose. Detectability is driven by the embedding rate, and
 // a floor is paid by every short message: measured with cmd/stegbench on

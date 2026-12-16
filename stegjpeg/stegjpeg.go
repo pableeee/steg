@@ -388,6 +388,17 @@ func embed(carrier *jpegdct.Image, k keys, frame []byte, payloadLen int, seed [3
 			LostBits: st.lost, JunkMCUs: len(junk), MCUs: len(wet), Attempts: attempt + 1}
 		if settled {
 			info.WetMCUs = countTrue(wet)
+			// st.changed counts this pass only; the junk MCUs keep the
+			// changes of the attempt that made them clip, so count what
+			// really differs from the carrier.
+			info.Changed = 0
+			for bi := range y {
+				for c := range y[bi] {
+					if y[bi][c] != y0[bi][c] {
+						info.Changed++
+					}
+				}
+			}
 			stego.Components[0].Blocks = y
 			return stego, info, nil
 		}

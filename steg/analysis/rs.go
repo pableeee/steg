@@ -13,6 +13,9 @@ import (
 // LSB embedding pulls Rm down toward Sm while pushing Rnm up, so embedding
 // drives Asymmetry negative (Fridrich, Goljan, Du). A channel is flagged when
 // Asymmetry < RSSuspiciousAsymmetry.
+//
+// An image narrower than 4 pixels has no such group: the result then has
+// Groups == 0, all fractions zero and Suspicious false.
 func RSAnalysis(img image.Image) []RSResult {
 	b := img.Bounds()
 	w := b.Dx()
@@ -61,6 +64,10 @@ func roughness(a, b, c, d uint8) float64 {
 // Mask M = [1,0,1,0]: the flipping function is applied to positions 0 and 2
 // in each group of 4 adjacent horizontal pixels.
 func channelRS(name string, vals []uint8, width int) RSResult {
+	if width < 4 {
+		// No group of 4 fits in a row (and a zero width must not be divided by).
+		return RSResult{Channel: name}
+	}
 	height := len(vals) / width
 	var rm, sm, rnm, snm, total float64
 
@@ -97,6 +104,7 @@ func channelRS(name string, vals []uint8, width int) RSResult {
 
 	res := RSResult{
 		Channel: name,
+		Groups:  int(total),
 		Rm:      rm / total,
 		Sm:      sm / total,
 		Rnm:     rnm / total,

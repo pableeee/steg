@@ -123,6 +123,11 @@ proportional to its data.
 | 120 | 61-84 | 94 | 214 | ~850 |
 | 143 (full) | 85-107, then 143 per codeword | 112 | 255 | ~1,000 per codeword |
 
+The "Changes" column was recorded with the encoder's counter before it was
+fixed: it left out the changes kept in junk MCUs, so it was short whenever
+an encode left any. New encodes with the fixed counter give medians of
+about 320 / 460 / 700 / 860 for the four short buckets, 1 to 3% more.
+
 - **Parity rule:** p = max(40, ceil(k * 112/143)), the full code's ratio
   with a floor of 40 bytes. The floor only lifts the smallest bucket (the
   ratio gives 32 there).
@@ -379,6 +384,15 @@ images (0.5 = guessing). Controls: cover vs cover 0.500, cover vs one more
 channel pass 0.500; nsF5 at 0.1 bpnzac gives 0.206, in line with published
 DCTR results.
 
+**Change counts in this section.** Every "Changes (median)" column below
+was recorded with the encoder's own counter before it was fixed. The
+counter left out the changes kept in junk MCUs, so it was short, never
+high, whenever an encode left any, and exact otherwise. Each nsF5 twin was
+given that recorded count, so it made fewer changes than the image it is
+compared with, and its P_E is slightly too high. The twins were not run
+again; the shortfalls are given under each table and are small next to the
+differences the conclusions rest on, which stand.
+
 | Payload | Changes (median) | P_E | P_E of nsF5 with as many changes |
 |---|---|---|---|
 | 1 byte | 1,014 | 0.076 | 0.071 |
@@ -387,10 +401,16 @@ DCTR results.
 | 50% | 3,977 | 0.002 | 0.003 |
 | 100% | 5,044 | 0.001 | 0.004 |
 
+  (Changes: the prototype's counter has the same flaw. This run kept no
+  stego images; new encodes of a sample of its covers put the total about
+  0.5%, 0.5%, 1%, 2% and 3% short for the five rows.)
+
 - **Per change, the scheme is as detectable as nsF5.** The cost is the
   number of changes: in v1 any payload writes a whole codeword (2,040 bits, about
   1,000 changes), RS costs 1.78×, and there is no matrix embedding.
 - **The channel does not hide it:** the recipient's copy scores the same.
+  This was measured for the v1 prototype only; the Go tables below score
+  the image as the sender writes it.
 - **The ±1 random direction and the 2→3 rule are the least detectable of
   the rules tried**, and the low-frequency band beats high frequencies.
   The 2→3 rule leaves a simple trace (the |c|=3 : |c|=2 ratio), weaker than
@@ -422,7 +442,11 @@ DCTR results.
 | Go v3 | 25% | 2,036 | 0.011 | 0.017 |
 | Go v3, whole-segment order | 25% | 2,036 | 0.012 | 0.017 |
 
-  (v1 on 9,703 images.) Short codewords are the big step (0.079 -> 0.24
+  (v1 on 9,703 images. Changes: counted again on the stored images, the
+  medians are 1,022 for v1, 320 at 1 byte, 855 at 10% (857 for the
+  whole-segment order) and 2,054 / 2,055 / 2,058 at 25%; the recorded
+  totals are 0.2-1.3% short.) Short codewords are the big step (0.079 ->
+  0.24
   at 1 byte). The slot order is not: v3's keyed order within blocks is
   within noise of v2 (split std 0.002-0.003), and even the whole-segment
   order, which spreads changes over all blocks, gains only 0.005-0.006,
@@ -432,8 +456,13 @@ DCTR results.
 
 - **v3 end to end** (covers from v3's own `PrepareImage`, no range
   mapping; 9,732 images: 232 covers have capacity 0 and 234 refuse even
-  1 byte). The pixel-extreme test is the share of decoded luma pixels
-  at ≤ 4 or ≥ 251, one threshold fitted on half the images.
+  1 byte). Those two counts overlap in 222 covers and describe the build
+  that produced the table, one commit before the sender fallback ("Dark
+  photos" under "Carrier pixel range (v3)"); with the fallback about a
+  quarter of those covers take a short message. The image scored is the one the sender
+  writes, with no channel pass after embedding. The pixel-extreme test is
+  the share of decoded luma pixels at ≤ 4 or ≥ 251, one threshold fitted
+  on half the images.
 
 | Payload | Bytes (median) | Changes (median) | P_E | nsF5 twin | Pixel-extreme test |
 |---|---|---|---|---|---|
@@ -441,14 +470,27 @@ DCTR results.
 | 10% of capacity | 67 | 811 | 0.073 | 0.103 | 0.499 |
 | 25% | 169 | 2,014 | 0.030 | 0.044 | 0.499 |
 
+  Changes: counted again on the stored images, the medians are 322 / 815 /
+  2,046 (recorded 319 / 811 / 2,014; totals 1.2% / 1.5% / 2.5% short), and
+  a stego image has on average 1.2% / 1.9% / 3.1% more changes than its
+  twin.
+  Only the 1-byte row has a fixed payload size. The 10% and 25% rows follow
+  each image's own capacity (2 to 168 and 7 to 420 bytes), so each mixes
+  the short codeword shapes with one or more full codewords (changes, 10th
+  to 90th percentile: 462 to 2,053 and 503 to 3,172). Their P_E is an
+  average over that mixture, not the value at the median change count; the
+  same goes for the 10% and 25% rows on mapped covers.
+
   Controls: cover vs one more `Channel` pass 0.487 (P_FA 0.40, P_MD
   0.58: Go's `PrepareImage` output is close to, but not exactly, a fixed
   point of `Channel`); unmapped vs mapped covers 0.417 with DCTR and 0.190
   with the pixel-extreme test. So dropping the mapping removed the only
   first-order tell and did not change DCTR (1 byte: 0.236 against 0.237
   on mapped covers). The 10% and 25% rows are not comparable with the
-  mapped rows: median capacity fell from 850 to 536 bytes, so the same
-  share is fewer bytes and fewer changes, and the nsF5 twins moved the
+  mapped rows: median capacity (`Capacity`, over all 10,000 covers) fell
+  from 679 to 536 bytes, one codeword (822 to 679 over the images in the
+  rows), so the same share is fewer bytes and fewer changes, and the nsF5
+  twins moved the
   same way (0.075 -> 0.103, 0.017 -> 0.044). At the same number of
   changes the scheme stays somewhat more detectable than uniform nsF5.
 
@@ -560,15 +602,19 @@ mapped to 12..243 before encoding the same payload came back with at most
 `decode` recognises a Steam avatar by its form (`IsSteamCarrier`: size,
 sampling, tables) and tries this scheme first, then the WhatsApp one.
 `encode` also passes the result through `SteamChannel`, a simulation of the
-re-encoding, and refuses to write an image that does not decode from it
-with at least half of the Reed-Solomon margin left.
+re-encoding, and refuses to write an image that does not decode from it, or
+that needs more corrected bytes than half of what Reed-Solomon can correct.
+That limit is a total over the codewords (16 bytes per codeword on average,
+of 32 correctable), not a limit on each one. The simulation reproduces
+clipping damage only: it changes a coefficient that carries the stream only
+in a block with samples clipped at 0 or 255. So "0 bytes to correct" means
+no clipping damage, not that the real re-encoding will leave none.
 
-**Real uploads.** The scheme was checked on real uploads: an image written
-by the CLI, uploaded as an avatar, downloaded again from the profile and
-decoded, using about a twentieth of the error correction available. The
+**Real uploads.** The scheme was checked on real uploads, which decoded
+using about a twentieth of the error correction available. The
 simulation (`SteamChannel`, or libjpeg at quality 90) is not Steam's
 encoder, whose output differs from libjpeg's in 1-4% of the coefficients of
-the same input, but it predicted the damage closely.
+the same input, and the simulation does not model that difference.
 
 **Limits.**
 

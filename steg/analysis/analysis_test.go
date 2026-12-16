@@ -283,7 +283,8 @@ func TestRSDetectionLimits(t *testing.T) {
 
 func TestAnalyzeClean(t *testing.T) {
 	result := analysis.Analyze(photoLikeImage(500, 500))
-	assert.Equal(t, "CLEAN", result.Verdict)
+	assert.Equal(t, "NO_ALERT", result.Verdict)
+	assert.Equal(t, 6, result.Applicable)
 }
 
 // TestAnalyzeFullFill: full LSB replacement on every channel trips both
@@ -291,6 +292,117 @@ func TestAnalyzeClean(t *testing.T) {
 func TestAnalyzeFullFill(t *testing.T) {
 	result := analysis.Analyze(randomizeLSBs(photoLikeImage(500, 500), 1.0))
 	assert.Equal(t, "LIKELY_STEGO", result.Verdict)
+	assert.Equal(t, 6, result.Applicable)
+}
+
+// uniformImage returns a w×h opaque image filled with one color.
+func uniformImage(w, h int, c color.RGBA) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
+	return img
+}
+
+// TestAnalyzeInconclusive: on a constant black image 1 pixel wide neither test
+// can run (one value pair, no group of 4 pixels), with or without a payload.
+// That must not read as a verdict about the image.
+func TestAnalyzeInconclusive(t *testing.T) {
+	black := color.RGBA{A: 255}
+	cover := uniformImage(1, 512, black)
+	for name, img := range map[string]image.Image{
+		"cover":         cover,
+		"small payload": encodeWith(t, cover, 2, 1, 3),
+		"full capacity": encodeWith(t, cover, -1, 1, 3),
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := analysis.Analyze(img)
+			assert.Equal(t, "INCONCLUSIVE", result.Verdict)
+			assert.Zero(t, result.Applicable)
+			for _, r := range result.ChiSquare {
+				assert.Less(t, r.DF, 1, "chi-square %s", r.Channel)
+				assert.False(t, r.Suspicious, "chi-square %s", r.Channel)
+			}
+			for _, r := range result.RS {
+				assert.Zero(t, r.Groups, "RS %s", r.Channel)
+				assert.False(t, r.Suspicious, "RS %s", r.Channel)
+			}
+		})
+	}
+}
+
+// TestAnalyzeEmptyImage: an image with no pixels is inconclusive, not a panic.
+func TestAnalyzeEmptyImage(t *testing.T) {
+	for _, r := range []image.Rectangle{image.Rect(0, 0, 0, 0), image.Rect(0, 0, 0, 8), image.Rect(0, 0, 8, 0)} {
+		result := analysis.Analyze(image.NewRGBA(r))
+		assert.Equal(t, "INCONCLUSIVE", result.Verdict, "%v", r)
+		assert.Zero(t, result.Applicable, "%v", r)
+	}
+}
+
+// TestAnalyzeApplicable: Applicable counts the test × channel results that
+// could be evaluated, and the verdict is taken over those only.
+func TestAnalyzeApplicable(t *testing.T) {
+	t.Run("RS groups", func(t *testing.T) {
+		for _, tc := range []struct{ w, h, groups int }{
+			{3, 100, 0}, {4, 100, 100}, {7, 100, 100}, {8, 100, 200}, {500, 500, 62500},
+		} {
+			for _, r := range analysis.RSAnalysis(photoLikeImage(tc.w, tc.h)) {
+				assert.Equal(t, tc.groups, r.Groups, "%dx%d %s", tc.w, tc.h, r.Channel)
+			}
+		}
+	})
+
+	// Too narrow for RS: only chi-square counts. The verdict is not asserted:
+	// with so few samples chi-square has little power either way.
+	t.Run("width 3", func(t *testing.T) {
+		result := analysis.Analyze(photoLikeImage(3, 700))
+		assert.Equal(t, 3, result.Applicable)
+		assert.NotEqual(t, "INCONCLUSIVE", result.Verdict)
+		for _, r := range result.ChiSquare {
+			assert.GreaterOrEqual(t, r.DF, 1, "chi-square %s", r.Channel)
+		}
+	})
+
+	// A constant channel has one value pair, so chi-square cannot run on it;
+	// RS can. No flag from the three RS results is NO_ALERT over 3, not 6.
+	t.Run("constant image", func(t *testing.T) {
+		result := analysis.Analyze(uniformImage(64, 64, color.RGBA{R: 90, G: 90, B: 90, A: 255}))
+		assert.Equal(t, 3, result.Applicable)
+		assert.Equal(t, "NO_ALERT", result.Verdict)
+	})
+
+	// One constant channel: 5 of 6.
+	t.Run("one constant channel", func(t *testing.T) {
+		img := photoLikeImage(500, 500)
+		for i := 2; i < len(img.Pix); i += 4 {
+			img.Pix[i] = 90
+		}
+		result := analysis.Analyze(img)
+		assert.Equal(t, 5, result.Applicable)
+		assert.Equal(t, "NO_ALERT", result.Verdict)
+	})
+
+	// Full LSB replacement on a black image: every sample is 0 or 1, a single
+	// value pair, so chi-square is not applicable, and RS flags all three
+	// channels. Every applicable test fired: LIKELY_STEGO over 3, where a
+	// count over all 6 could never reach it.
+	t.Run("hits over applicable tests", func(t *testing.T) {
+		result := analysis.Analyze(randomizeLSBs(uniformImage(256, 256, color.RGBA{A: 255}), 1.0))
+		assert.Equal(t, 3, result.Applicable)
+		for _, r := range result.ChiSquare {
+			assert.Less(t, r.DF, 1, "chi-square %s", r.Channel)
+		}
+		for _, r := range result.RS {
+			assert.True(t, r.Suspicious, "RS %s asymmetry %+.4f", r.Channel, r.Asymmetry)
+		}
+		assert.Equal(t, "LIKELY_STEGO", result.Verdict)
+	})
+
+	// Replacement in R only: 2 of 6 applicable tests fire.
+	t.Run("some tests fire", func(t *testing.T) {
+		result := analysis.Analyze(replaceLSBs(photoLikeImage(500, 500), 1.0, 1))
+		assert.Equal(t, 6, result.Applicable)
+		assert.Equal(t, "SUSPICIOUS", result.Verdict)
+	})
 }
 
 // ── What steg.Encode actually produces ───────────────────────────────────────
@@ -298,7 +410,8 @@ func TestAnalyzeFullFill(t *testing.T) {
 // TestEncoderOutputEvadesDetectors: at 1 bit per channel the encoder uses LSB
 // matching, so even a payload that fills the whole carrier leaves the pair
 // structure chi-square looks for and the RS asymmetry intact. A small payload
-// touches only a bounded prefix of the pixel order. Both must read CLEAN.
+// touches only a bounded prefix of the pixel order. Both must read NO_ALERT,
+// which is why NO_ALERT says nothing about the image.
 // If this fails, check that the encode paths still enable cursors.WithLSBMatching.
 func TestEncoderOutputEvadesDetectors(t *testing.T) {
 	src := photoLikeImage(500, 500)
@@ -311,7 +424,7 @@ func TestEncoderOutputEvadesDetectors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := analysis.Analyze(encodeWith(t, src, tc.payloadLen, 1, 3))
-			assert.Equal(t, "CLEAN", result.Verdict)
+			assert.Equal(t, "NO_ALERT", result.Verdict)
 			for _, r := range result.RS {
 				t.Logf("RS %s asymmetry %+.4f", r.Channel, r.Asymmetry)
 			}
@@ -327,7 +440,7 @@ func TestEncoderOutputEvadesDetectors(t *testing.T) {
 // Documents the limit of LSB matching rather than a goal.
 func TestEncoderOutputReplacementAboveOneBit(t *testing.T) {
 	result := analysis.Analyze(encodeWith(t, photoLikeImage(500, 500), -1, 2, 3))
-	assert.NotEqual(t, "CLEAN", result.Verdict)
+	assert.Contains(t, []string{"SUSPICIOUS", "LIKELY_STEGO"}, result.Verdict)
 }
 
 // TestAnalyzeDetectionLimits logs the combined verdict at increasing fill rates.

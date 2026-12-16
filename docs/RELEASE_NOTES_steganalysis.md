@@ -1,5 +1,7 @@
 # Release Notes — Steganalysis (`detect` command)
 
+> Later builds print `NO_ALERT` instead of `CLEAN`, count the verdict over the tests that could run and add `INCONCLUSIVE`; see the README.
+
 **Date:** 2026-03-07
 **Tag:** `v20260307`
 

@@ -25,7 +25,22 @@ var detectCmd = &cobra.Command{
               (R-m) flipping masks are about equal; LSB embedding lowers Rm
               and raises R-m. A negative asymmetry (Rm − R-m < %g) is
               suspicious. Small images (below roughly 512×512) are noisier and
-              may be flagged by chance.`, analysis.ChiSquareSuspiciousP, analysis.RSSuspiciousAsymmetry),
+              may be flagged by chance. An image narrower than 4 pixels has
+              no groups to test.
+
+Verdict, counted over the tests that could run (N/A lines are left out):
+
+  INCONCLUSIVE  no test could run
+  NO_ALERT      no applicable test flagged the image
+  SUSPICIOUS    some applicable tests flagged it
+  LIKELY_STEGO  every applicable test flagged it
+
+With fewer than 6 applicable tests the verdict rests on less evidence: a
+narrow or flat clean image can read LIKELY_STEGO.
+
+Both tests look for LSB replacement. They do not see LSB matching, which is
+what steg encode writes at 1 bit per channel, so NO_ALERT is not evidence of a
+clean image.`, analysis.ChiSquareSuspiciousP, analysis.RSSuspiciousAsymmetry),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true // flags parsed: errors from here on are not usage errors
 		return runDetect()
@@ -50,10 +65,10 @@ func runDetect() error {
 	fmt.Printf("Chi-square analysis (p-value > %g = suspicious):\n", analysis.ChiSquareSuspiciousP)
 	for _, r := range result.ChiSquare {
 		if r.DF < 1 {
-			fmt.Printf("  %s: too few distinct values to test  [CLEAN]\n", r.Channel)
+			fmt.Printf("  %s: too few distinct values to test  [N/A]\n", r.Channel)
 			continue
 		}
-		label := "CLEAN"
+		label := "NO_ALERT"
 		if r.Suspicious {
 			label = "SUSPICIOUS"
 		}
@@ -62,7 +77,11 @@ func runDetect() error {
 
 	fmt.Printf("\nRS analysis (asymmetry < %g = suspicious):\n", analysis.RSSuspiciousAsymmetry)
 	for _, r := range result.RS {
-		label := "CLEAN"
+		if r.Groups == 0 {
+			fmt.Printf("  %s: image narrower than 4 pixels, no groups to test  [N/A]\n", r.Channel)
+			continue
+		}
+		label := "NO_ALERT"
 		if r.Suspicious {
 			label = "SUSPICIOUS"
 		}
@@ -70,6 +89,7 @@ func runDetect() error {
 			r.Channel, r.Rm, r.Sm, r.Rnm, r.Snm, r.Asymmetry, label)
 	}
 
-	fmt.Printf("\nVerdict: %s\n", result.Verdict)
+	fmt.Printf("\nVerdict: %s (%d of %d tests applicable)\n", result.Verdict, result.Applicable, len(result.ChiSquare)+len(result.RS))
+	fmt.Println("Both tests look for LSB replacement. They do not see LSB matching (steg's own output at 1 bit per channel): NO_ALERT is not evidence of a clean image.")
 	return nil
 }

@@ -192,7 +192,8 @@ func runEncodeJPEG() error {
 
 // encodeSteam is the Steam avatar branch of runEncodeJPEG. Besides the usual
 // verification of the written file, the image must decode after a simulated
-// pass through Steam with at least half of the Reed-Solomon margin left.
+// pass through Steam with at most half of the bytes Reed-Solomon can correct
+// used up. That is a total over the codewords, not a limit on each one.
 func encodeSteam(carrier *jpegdct.Image, payload []byte) error {
 	capacity, err := stegjpeg.SteamCapacity(carrier)
 	if err != nil {
@@ -215,10 +216,15 @@ func encodeSteam(carrier *jpegdct.Image, payload []byte) error {
 	}
 	got, dinfo, derr := stegjpeg.DecodeSteam(sim, pass)
 	budget := info.Codewords * stegjpeg.SteamParity / 2
-	if derr != nil || !bytes.Equal(got, payload) || dinfo.Corrected > budget/2 {
+	const steamAdvice = "use a smaller payload or a picture with fewer saturated or pure black and white areas; output not written"
+	if derr != nil || !bytes.Equal(got, payload) {
+		// dinfo.Corrected stops at the codeword that failed: not a total.
+		return fmt.Errorf("the image would not survive Steam's re-encoding "+
+			"(the simulated pass did not decode); %s", steamAdvice)
+	}
+	if dinfo.Corrected > budget/2 {
 		return fmt.Errorf("the image would not survive Steam's re-encoding with enough margin "+
-			"(simulated pass: %d bytes to correct, at most %d wanted); use a smaller payload or a picture "+
-			"with fewer saturated or pure black and white areas; output not written", dinfo.Corrected, budget/2)
+			"(simulated pass: %d bytes to correct in all, at most %d wanted); %s", dinfo.Corrected, budget/2, steamAdvice)
 	}
 	if err := writeVerifiedJPEG(encoderFlags.outputImage, stego, pass, payload); err != nil {
 		return err

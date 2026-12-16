@@ -279,6 +279,89 @@ func TestPlanLayers512(t *testing.T) {
 	}
 }
 
+// The hidden layer's block is the decoy's: the encoder pads the hidden block
+// to the decoy's length, so a small hidden payload under a large decoy writes
+// as much as the decoy.
+func TestPlanLayersBlockFollowsDecoy(t *testing.T) {
+	const w, h = 512, 512
+	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)
+	for _, tc := range []struct{ hidden, decoy, block int }{
+		{44, decoyMatch, 64}, {44, 40, 64}, {44, 45, 128}, {44, 4076, 4096},
+		{44, hiddenMax, capacity + 4}, {1000, 600, 1024}, {1004, 4076, 4096},
+		{4076, decoyMatch, 4096}, {hiddenMax, hiddenMax, capacity + 4},
+	} {
+		p, err := planLayers(w, h, tc.hidden, tc.decoy, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.block != tc.block {
+			t.Fatalf("hidden %d, decoy %d: block %d, want %d", tc.hidden, tc.decoy, p.block, tc.block)
+		}
+		if got := float64(steg.LayerOverhead-4+tc.block) * 8 / (w * h); p.effRate != got {
+			t.Fatalf("hidden %d, decoy %d: effRate %v, want %v", tc.hidden, tc.decoy, p.effRate, got)
+		}
+	}
+}
+
+// planLayers reports what the encoder writes: on a real steg.EncodeLayers,
+// steg.LayerFootprint gives the pixels each layer's stream occupies, and both
+// the hidden layer's and the decoy's match the planned block and rate.
+func TestPlanLayersMatchesEncoder(t *testing.T) {
+	const w, h = 256, 256
+	cover := make([]uint8, w*h)
+	crng := rand.New(rand.NewPCG(13, 14))
+	for i := range cover {
+		cover[i] = uint8(crng.IntN(256))
+	}
+	for _, tc := range []struct {
+		hidden, decoy int
+		opts          layerOpts
+	}{
+		{44, decoyMatch, layerOpts{channels: 1}},
+		{44, 1004, layerOpts{channels: 1}},
+		{44, hiddenMax, layerOpts{channels: 1}},
+		{1000, 600, layerOpts{channels: 1}},
+		{1020, decoyMatch, layerOpts{channels: 1}},
+		{hiddenMax, hiddenMax, layerOpts{channels: 1}},
+		{44, 4076, layerOpts{channels: 3}},
+		{600, 2000, layerOpts{channels: 3, parallel: true}},
+		{44, hiddenMax, layerOpts{channels: 2, parallel: true}},
+	} {
+		plan, err := planLayers(w, h, tc.hidden, tc.decoy, tc.opts.channels)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := make([]uint8, len(cover))
+		img, _, err := embedLayers(dst, cover, w, h, plan, tc.opts, rand.New(rand.NewPCG(3, 4)))
+		if err != nil {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+		// A stream of s bytes at bpp bits per pixel occupies ceil(8s / bpp)
+		// pixels of its group, from the group's first pixel.
+		bpp := tc.opts.channels
+		streamBits := (steg.LayerOverhead - 4 + plan.block) * 8
+		wantPixels := (streamBits + bpp - 1) / bpp
+		groups := map[int]bool{}
+		for name, pass := range map[string][]byte{"hidden": hiddenPassword, "decoy": toolPassword} {
+			group, pixels, err := steg.LayerFootprint(img, pass, 1, tc.opts.channels)
+			if err != nil {
+				t.Fatalf("%+v %s: %v", tc, name, err)
+			}
+			if len(pixels) != wantPixels {
+				t.Fatalf("%+v: the %s layer occupies %d pixels, the plan's %d-byte block gives %d",
+					tc, name, len(pixels), plan.block, wantPixels)
+			}
+			groups[group] = true
+		}
+		if !groups[0] || !groups[1] {
+			t.Fatalf("%+v: layers in groups %v, want one in each", tc, groups)
+		}
+		if got := float64(streamBits) / (w * h); plan.effRate != got {
+			t.Fatalf("%+v: effRate %v, the encoder wrote %v bits per pixel", tc, plan.effRate, got)
+		}
+	}
+}
+
 func TestPlanLayersDecoy(t *testing.T) {
 	const w, h = 512, 512
 	capacity := steg.DeniableCapacityForDims(w, h, 1, 1)

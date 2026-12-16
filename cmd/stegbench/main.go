@@ -726,7 +726,7 @@ func printReport(out io.Writer, cfg config, rep *report, ok []*imageOut) {
 	fmt.Fprintf(out, "chi / RS = fraction of covers / stegos flagged.\n")
 	if cfg.layers {
 		fmt.Fprintf(out, "-layers: \"cov\" is the decoy-only class, \"stg\" decoy + hidden; rate = hidden payload size,\n")
-		fmt.Fprintf(out, "eff = the hidden layer's stream alone, chg = pixels changed by decoy + hidden.\n")
+		fmt.Fprintf(out, "eff = the hidden layer's stream alone (its block is padded to the decoy's), chg = pixels changed by decoy + hidden.\n")
 	}
 	fmt.Fprintln(out)
 	const hdr = "%-12s %9s %7s %7s  %-15s %6s %6s  %-13s %-13s\n"
