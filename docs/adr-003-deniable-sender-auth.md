@@ -149,8 +149,8 @@ timeout, 1 MiB limit), the conversions, and fingerprints.
 ## CLI
 
     steg encode -i in.png -f msg.txt -o out.png --auth-key ~/.ssh/id_ed25519 --to-github alice
-    steg decode -i out.png -o msg.txt --auth-key ~/.ssh/id_ed25519 --from-github pableeee
-    # stderr: authenticated: from github.com/pableeee (ssh-ed25519 SHA256:…)
+    steg decode -i out.png -o msg.txt --auth-key ~/.ssh/id_ed25519 --from-github bob
+    # stderr: authenticated: from github.com/bob (ssh-ed25519 SHA256:…)
 
 - `--to` / `--to-github` must resolve to exactly one ssh-ed25519 key (the tag
   is for one key); a GitHub user with several must be given as a file.

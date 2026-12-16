@@ -103,7 +103,12 @@ copy of that logic. Both now use `steg/analysis`, the single implementation.
 1. Load the suspect image.
 2. Run `analysis.Analyze`: chi-square and RS on R, G and B.
 3. Report per-channel statistics and the verdict
-   (`CLEAN` = 0/6 flags, `LIKELY_STEGO` = 6/6, otherwise `SUSPICIOUS`).
+   (`NO_ALERT` = 0/6 flags, `LIKELY_STEGO` = 6/6, otherwise `SUSPICIOUS`; a
+   test that cannot run on a channel is left out of the count, and the
+   verdict is `INCONCLUSIVE` if none can).
+
+Earlier builds printed `CLEAN` for `NO_ALERT`; the results below were recorded
+with them and are shown with the current label.
 
 No password and no pixel-order knowledge required: both tests look at the
 whole image. Against the previous encoder (replacement, full-capacity padding)
@@ -124,9 +129,9 @@ Stego images encoded with `steg encode` defaults (3 channels, 1 bit/channel,
 
 | Image | Chi-square p (R/G/B) | RS asym (R/G/B) | Verdict |
 |-------|---------------------|-----------------|---------|
-| `dude.png` 1024×1536, clean | 0.0000 / 0.0000 / 0.0000 | −0.0045 / −0.0017 / −0.0055 | CLEAN (0/6) |
+| `dude.png` 1024×1536, clean | 0.0000 / 0.0000 / 0.0000 | −0.0045 / −0.0017 / −0.0055 | NO_ALERT (0/6) |
 | `dude.png` stego | 0.6728 / 0.9193 / 1.0000 | −0.0424 / −0.0402 / −0.0416 | LIKELY_STEGO (6/6) |
-| synthetic 512×512 gradient + noise, clean | 0.0000 / 0.0000 / 0.0000 | +0.0040 / +0.0076 / +0.0028 | CLEAN (0/6) |
+| synthetic 512×512 gradient + noise, clean | 0.0000 / 0.0000 / 0.0000 | +0.0040 / +0.0076 / +0.0028 | NO_ALERT (0/6) |
 | synthetic 512×512 stego | 0.7093 / 0.9901 / 0.9900 | −0.1816 / −0.1763 / −0.1753 | LIKELY_STEGO (6/6) |
 
 **Observations:**
@@ -148,39 +153,39 @@ same image, for comparison. The chi-square and RS values of the `current`
 31 B row, and the whole `-b 2` row, were measured with the earlier 4 KiB
 padding floor (31 B then changed 16,652 channel bytes, 9,724 pixels, 0.62%);
 with the 64-byte floor only the change counts of the `current` 31 B row were
-re-measured, and `steg detect` still reads CLEAN.
+re-measured, and `steg detect` still reads NO_ALERT.
 
 | Encoder | Payload | Channel bytes changed | Pixels changed | Chi-square p (R/G/B) | RS asym (R/G/B) | Verdict |
 |---------|---------|----------------------|----------------|---------------------|-----------------|---------|
 | previous | 31 B text | 2,358,580 | 1,375,953 (87.5%) | 0.4973 / 0.2542 / 0.5285 | −0.0444 / −0.0445 / −0.0443 | LIKELY_STEGO |
 | previous | 589,768 B (full) | 2,359,650 | 1,376,309 (87.5%) | 0.6226 / 0.1330 / 0.9523 | −0.0432 / −0.0426 / −0.0431 | LIKELY_STEGO |
-| current | 31 B text | 432 | 260 (0.0165%) | 0.0000 / 0.0000 / 0.0000 | −0.0047 / −0.0014 / −0.0057 | CLEAN |
-| current | 100,000 B | 524,152 | 305,756 (19.4%) | 0.0000 / 0.0000 / 0.0000 | −0.0041 / −0.0017 / −0.0053 | CLEAN |
-| current | 589,768 B (full) | 2,360,072 | 1,377,013 (87.6%) | 0.0000 / 0.0000 / 0.0000 | −0.0014 / +0.0014 / −0.0015 | CLEAN |
-| current, `-P` | 589,768 B (full) | — | — | 0.0000 / 0.0000 / 0.0000 | −0.0003 / +0.0041 / −0.0012 | CLEAN |
-| current, `-b 2` (4 KiB floor) | 31 B text | 12,360 | 5,440 (0.35%) | 0.0000 / 0.0000 / 0.0000 | −0.0046 / −0.0020 / −0.0056 | CLEAN |
+| current | 31 B text | 432 | 260 (0.0165%) | 0.0000 / 0.0000 / 0.0000 | −0.0047 / −0.0014 / −0.0057 | NO_ALERT |
+| current | 100,000 B | 524,152 | 305,756 (19.4%) | 0.0000 / 0.0000 / 0.0000 | −0.0041 / −0.0017 / −0.0053 | NO_ALERT |
+| current | 589,768 B (full) | 2,360,072 | 1,377,013 (87.6%) | 0.0000 / 0.0000 / 0.0000 | −0.0014 / +0.0014 / −0.0015 | NO_ALERT |
+| current, `-P` | 589,768 B (full) | — | — | 0.0000 / 0.0000 / 0.0000 | −0.0003 / +0.0041 / −0.0012 | NO_ALERT |
+| current, `-b 2` (4 KiB floor) | 31 B text | 12,360 | 5,440 (0.35%) | 0.0000 / 0.0000 / 0.0000 | −0.0046 / −0.0020 / −0.0056 | NO_ALERT |
 
 Clean original: chi-square p 0.0000 / 0.0000 / 0.0000, RS −0.0045 / −0.0017 /
 −0.0055. On a synthetic 512×512 photo-like carrier with every slot filled,
 replacement gave chi-square p 0.27 / 0.75 / 0.41 and RS ≈ −0.17 on every
-channel (LIKELY_STEGO); matching gave p 0.0000 and RS ≈ 0.00 (CLEAN).
+channel (LIKELY_STEGO); matching gave p 0.0000 and RS ≈ 0.00 (NO_ALERT).
 
 **Observations:**
 - At 1 bit/channel no channel value changed by more than ±1. With `-b 2` some
-  did, as expected from replacing 2 bits; that row is CLEAN only because
+  did, as expected from replacing 2 bits; that row is NO_ALERT only because
   bounded padding touched 0.35% of the pixels (with the 4 KiB floor; fewer
   now).
 - Bounded padding is what shrinks the footprint of small payloads (87.5% →
   0.62% of pixels for 31 bytes with the 4 KiB floor, 0.0165% with the 64-byte
   floor; a 1,000-byte payload went from 0.62% to 0.16%). LSB matching is
   what keeps a full carrier
-  CLEAN: the full-capacity row changes as many pixels as the previous encoder
+  NO_ALERT: the full-capacity row changes as many pixels as the previous encoder
   did, yet chi-square stays at p = 0.0000 and RS inside the clean range.
 - RS asymmetry at full fill moves from the clean ≈ −0.004 toward 0 (and
   slightly positive on G). That is a measurable shift, just not in the
   direction or size the −0.02 threshold looks for; a detector calibrated on the
   clean image could notice it.
-- These two detectors model LSB replacement. CLEAN means only that they found
+- These two detectors model LSB replacement. NO_ALERT means only that they found
   nothing. A trained detector does see LSB matching, at low rates as well as
   high ones; see [Trained detector](#trained-detector-spam--fld-ensemble)
   below.
@@ -333,8 +338,11 @@ block):
   message is 0.0035 bpp there and P_E ≈ 0.45–0.46, right about 54% of the
   time. Below 64 the 52 bytes of framing dominate and a smaller floor buys
   little (0.46 at 32, 0.47 at 16). The price is finer size buckets below
-  4 KiB. Medium and large payloads are still detected: P_E 0.27 at 1 KiB and
-  0.15 at 4 KiB in the same carrier. In a 1024×1536 colour image with 3
+  4 KiB. Medium and large payloads are still detected in the same carrier,
+  and the figures go by block, not by payload: P_E 0.27 for the 1,024-byte
+  block (payloads up to 1,004 bytes) and 0.20 for the 2,048-byte block, the
+  one a 1 KiB payload gets, on 10,000 BOSSbase images (table above); 0.15 for
+  the 4,096-byte block (payloads up to 4,076 bytes) on 2,000 images. In a 1024×1536 colour image with 3
   channels a short message is now about 0.0002 bits per channel value (about
   0.007 with the 4 KiB floor). Extrapolate from the grayscale results
   only cautiously: a detector that exploits colour-channel correlation, a
@@ -565,8 +573,8 @@ every region, including padding and the tag itself. No fix needed.
 
 | # | Attack | Requires password | Practical? | Status |
 |---|--------|------------------|-----------|--------|
-| 1 | Steganalysis: chi-square + RS | No | Only at 2–8 bits/ch with large payloads | Mitigated at 1 bit/ch: LSB matching + bounded padding read CLEAN (0/6) on `dude.png` from 31 B to full capacity (previously 6/6) |
-| 1 | Steganalysis: trained SPAM + FLD ensemble | No (needs covers from a similar source) | Yes, at the rates the tool writes | Open. On BOSSbase, P_E ≈ 0.22 at 0.05 bpp and ≈ 0.16 at 0.1 for matching and replacement alike; a short message is 0.0035 bpp in a 512×512 single-channel carrier with the 64-byte padding floor (real encoder P_E ≈ 0.46; it was 0.127 bpp and P_E ≈ 0.15 with the earlier 4 KiB floor), but 1 KiB is P_E ≈ 0.27 and 4 KiB ≈ 0.15. Stronger detectors exist. Planned: adaptive embedding (STC) |
+| 1 | Steganalysis: chi-square + RS | No | Only at 2–8 bits/ch with large payloads | Mitigated at 1 bit/ch: LSB matching + bounded padding read NO_ALERT (0/6) on `dude.png` from 31 B to full capacity (previously 6/6) |
+| 1 | Steganalysis: trained SPAM + FLD ensemble | No (needs covers from a similar source) | Yes, at the rates the tool writes | Open. On BOSSbase, P_E ≈ 0.22 at 0.05 bpp and ≈ 0.16 at 0.1 for matching and replacement alike; a short message is 0.0035 bpp in a 512×512 single-channel carrier with the 64-byte padding floor (real encoder P_E ≈ 0.46; it was 0.127 bpp and P_E ≈ 0.15 with the earlier 4 KiB floor), but the 1,024-byte block (payloads up to 1,004 bytes) is P_E ≈ 0.27 and the 2,048-byte block (a 1 KiB payload) ≈ 0.20 on 10,000 images, and the 4,096-byte block (payloads up to 4,076 bytes) ≈ 0.15 on 2,000. Stronger detectors exist. Planned: adaptive embedding (STC) |
 | 1 | Steganalysis: proving a hidden layer (`--deniable`) | Decoy password at most | No, against the measured attackers | Mitigated by chaff: whole-image, group-aware and decoy-password detectors at P_E ≈ 0.50 for every hidden size, 1 and 3 channels, sequential and parallel (3,000 BOSSbase images). Costs 2× the embedding rate vs the default layout |
 | 2 | Two-time pad on bootstrap salt | Yes | — | Fixed in c69a626 (bootstrap removed); tool removed |
 | 3 | Bootstrap CPA salt recovery | Yes + grey-box encode | — | Fixed in c69a626; tool removed |

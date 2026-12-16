@@ -31,8 +31,8 @@ import (
 //     keyed by the password;
 //   - protects the stream with RS(255, 191) codewords.
 //
-// With the mapping, a real upload of 14 codewords came back with 1 wrong
-// byte in 3,570. The price is the one ADR-004 describes for the WhatsApp
+// With the mapping, real uploads decoded with a small part of the error
+// correction used (ADR-004). The price is the one ADR-004 describes for the WhatsApp
 // mode's old mapping: an image with no pixel near 0 or 255 is unusual, and
 // the parities of about 70,000 coefficients are easy to test. This mode
 // makes no claim of being undetectable.
@@ -217,8 +217,8 @@ func PrepareSteam(img image.Image) *jpegdct.Image {
 }
 
 // SteamChannel simulates Steam storing an avatar: decode to RGB and encode
-// again at 184x184, quality 90, 4:4:4. It is an approximation; on the real
-// uploads of ADR-004 it predicted the number of corrected bytes closely.
+// again at 184x184, quality 90, 4:4:4. It is an approximation: it
+// reproduces clipping damage only (ADR-004).
 func SteamChannel(m *jpegdct.Image) (*jpegdct.Image, error) {
 	px, err := jpegdct.Pixels(m)
 	if err != nil {

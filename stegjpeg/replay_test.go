@@ -7,26 +7,36 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/pableeee/steg/jpegdct"
 )
 
-// Replay of real iPhone WhatsApp passes (steg-channel-test). For each real
-// send we have the file that was sent and the file that arrived; their
-// coefficient difference is what the phone did. A new Go encode of the same
-// carrier gets those deltas added, and must decode. This is valid because
-// the phone's changes depend on the image, which a new encode of the same
-// carrier barely changes (only dry MCUs' luma moves, by ±1).
+// Replay of recorded passes through the real channel. A recording is a pair
+// of files: one as it was sent and the same one as it arrived; their
+// coefficient difference is what the channel did. A new Go encode of the
+// same carrier gets those deltas added, and must decode. This is valid
+// because the channel's changes depend on the image, which a new encode of
+// the same carrier barely changes (only dry MCUs' luma moves, by ±1).
 //
-// Set STEGJPEG_CHANNEL_DIR to the steg-channel-test folder to run it. The
-// carriers are proto/carriers/carN.jpg (the prepared carriers of the real
-// tests); when one is missing the sent file itself is used as the carrier
-// (it is already channel-prepared, but holds the prototype's payload, which
-// the new encode overwrites only partly). Nothing from that folder is
-// committed. Payloads: 1 byte, the largest of each short codeword bucket,
-// and the size of the real message. STEGJPEG_REPLAY_TRIALS sets the encodes
-// per case and size (default 2), each under its own password.
+// Set STEGJPEG_CHANNEL_DIR to a folder with the recordings to run it. The
+// cases are listed in the file replay_cases.txt of that folder, one per
+// line, as five whitespace-separated fields (no spaces in paths, which are
+// relative to the folder; "-" for none; "#" starts a comment):
+//
+//	carrier  sent  received  message  mapped|unmapped
+//
+// carrier is the prepared carrier; when it is "-" or missing, the sent file
+// itself is used (it is already channel-prepared, but holds an older
+// payload, which the new encode overwrites only partly). message, if given,
+// is a file whose size is used for the longest payload (200 bytes
+// otherwise). Neither the recordings nor the list are committed. Payloads:
+// 1 byte, the largest of each short codeword bucket, and the message size.
+// STEGJPEG_REPLAY_TRIALS sets the encodes per case and size (default 2),
+// each under its own password.
+
+const replayCaseList = "replay_cases.txt"
 
 type replayCase struct {
 	name, carrier, sent, received, message string
@@ -38,22 +48,43 @@ type replayCase struct {
 	unmapped bool
 }
 
-var replayCases = []replayCase{
-	{"09", "", "send/ENVIAR_ESTA_09_mensaje.jpg", "received/09-phone.jpeg", "", false},
-	{"10c", "proto/carriers/car10b.jpg", "send/ENVIAR_ESTA_10c_foto_monitor.jpg", "received/10c-phone.jpeg", "send/mensaje_10c.txt", false},
-	{"11", "proto/carriers/car11.jpg", "send/ENVIAR_ESTA_11_cielo_techos.jpg", "received/11_cielo_techos.jpg.jpeg", "send/mensaje_11.bin", false},
-	{"12", "proto/carriers/car12.jpg", "send/ENVIAR_ESTA_12_balcon_nublado.jpg", "received/12_balcon_nublado.jpg.jpeg", "send/mensaje_12.bin", false},
-	{"13", "proto/carriers/car13.jpg", "send/ENVIAR_ESTA_13_tele_noche.jpg", "received/13_tele_noche.jpg.jpeg", "send/mensaje_13.bin", false},
-	{"14", "proto/carriers/car14.jpg", "send/ENVIAR_ESTA_14_bici_baldosas.jpg", "received/14_bici_baldosas.jpg.jpeg", "send/mensaje_14.bin", false},
-	{"15", "proto/carriers/car15.jpg", "send/ENVIAR_ESTA_15_piso_madera.jpg", "received/15_piso_madera.jpg.jpeg", "send/mensaje_15.bin", false},
-	{"16", "proto/carriers/car16.jpg", "send/ENVIAR_ESTA_16_escalera_azul.jpg", "received/16_escalera_azul.jpg.jpeg", "send/mensaje_16.bin", false},
-	// Real passes of carriers without the range mapping: test 10 (dark
-	// photo, saturated screen; the prototype failed it before wet MCUs
-	// existed), the probe of test 08, and a plain q75 photo sent again
-	// with no payload (4-phone-2 -> 4-phone-3).
-	{"10", "proto/carriers/car10.jpg", "send/ENVIAR_ESTA_10_foto_monitor.jpg", "received/10-phone.jpeg", "", true},
-	{"08", "received/4-phone-2.jpeg", "probe/08_probe.jpg", "received/08-phone.jpeg", "", true},
-	{"4-3", "received/4-phone-2.jpeg", "received/4-phone-2.jpeg", "received/4-phone-3.jpeg", "", true},
+// loadReplayCases reads the case list of dir. Cases are named by their
+// position in the list ("1", "2", ...).
+func loadReplayCases(t *testing.T, dir string) []replayCase {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, replayCaseList))
+	if err != nil {
+		t.Skipf("no case list: %v", err)
+	}
+	var cases []replayCase
+	for n, line := range strings.Split(string(data), "\n") {
+		if i := strings.IndexByte(line, '#'); i >= 0 {
+			line = line[:i]
+		}
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) != 5 || (f[4] != "mapped" && f[4] != "unmapped") {
+			t.Fatalf("%s line %d: want 5 fields ending in mapped or unmapped", replayCaseList, n+1)
+		}
+		for i := range f[:4] {
+			if f[i] == "-" {
+				f[i] = ""
+			}
+		}
+		if f[1] == "" || f[2] == "" {
+			t.Fatalf("%s line %d: the sent and received files are required", replayCaseList, n+1)
+		}
+		cases = append(cases, replayCase{
+			name: strconv.Itoa(len(cases) + 1), carrier: f[0], sent: f[1], received: f[2], message: f[3],
+			unmapped: f[4] == "unmapped",
+		})
+	}
+	if len(cases) == 0 {
+		t.Skipf("%s lists no cases", replayCaseList)
+	}
+	return cases
 }
 
 func readJPEG(t *testing.T, path string) *jpegdct.Image {
@@ -85,7 +116,7 @@ func replayDeltas(t *testing.T, stego, sent, received *jpegdct.Image) *jpegdct.I
 			}
 		}
 		if s.Quant != r.Quant {
-			t.Fatalf("component %d: the phone changed the quantization table", ci)
+			t.Fatalf("component %d: the channel changed the quantization table", ci)
 		}
 	}
 	return out
@@ -103,8 +134,8 @@ func TestReplayRealChannel(t *testing.T) {
 	if n, err := strconv.Atoi(os.Getenv("STEGJPEG_REPLAY_TRIALS")); err == nil && n > 0 {
 		trials = n
 	}
-	for _, tc := range replayCases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tc := range loadReplayCases(t, dir) {
+		t.Run("case-"+tc.name, func(t *testing.T) {
 			sentPath := filepath.Join(dir, tc.sent)
 			recvPath := filepath.Join(dir, tc.received)
 			if _, err := os.Stat(recvPath); err != nil {
@@ -125,7 +156,7 @@ func TestReplayRealChannel(t *testing.T) {
 				}
 			}
 			// 1 byte, the largest payload of each short bucket above the
-			// smallest, and the real message (full codewords).
+			// smallest, and the message size (full codewords).
 			sizes := []int{1}
 			for _, sh := range shortShapes[1:] {
 				sizes = append(sizes, sh.k-Overhead)

@@ -224,7 +224,7 @@ const decoyMatch = -2
 type layersPlan struct {
 	hiddenLen int
 	decoyLen  int
-	block     int     // the hidden layer's padded block
+	block     int     // the block written for the hidden layer: the decoy's padded block
 	effRate   float64 // hidden layer's stream (steg.LayerOverhead - 4 + block) × 8 / N
 }
 
@@ -244,11 +244,14 @@ type layerOpts struct {
 
 // planLayers resolves a -hidden entry (a byte count or hiddenMax) and the
 // -decoy setting (a byte count, hiddenMax or decoyMatch) for a w × h plane at
-// channels × 1 bit: the payload lengths, the hidden layer's padded block and
-// the rate of the hidden layer alone, in bits per pixel. A grouped stream is
-// the container length, the block (which holds the real-length prefix) and
-// the tag, so its size is steg.LayerOverhead - 4 + block; it has no salt of
-// its own.
+// channels × 1 bit: the payload lengths, the block the encoder writes for the
+// hidden layer and the rate of the hidden layer alone, in bits per pixel. The
+// encoder pads the hidden block to the decoy's block length, so that block is
+// the decoy's, not the hidden payload's own bucket: with -decoy match they
+// are the same, with a larger decoy (a byte count or max) the hidden layer
+// writes as much as the decoy does. A grouped stream is the container length,
+// the block (which holds the real-length prefix) and the tag, so its size is
+// steg.LayerOverhead - 4 + block; it has no salt of its own.
 func planLayers(w, h, hidden, decoy, channels int) (layersPlan, error) {
 	capacity := steg.DeniableCapacityForDims(w, h, 1, channels)
 	if capacity <= 0 {
@@ -274,7 +277,9 @@ func planLayers(w, h, hidden, decoy, channels int) (layersPlan, error) {
 	if err := steg.CheckLayers(image.Rect(0, 0, w, h), decoy, hidden, 1, channels, false); err != nil {
 		return layersPlan{}, err
 	}
-	block := groupBlock(hidden, capacity)
+	// CheckLayers guarantees the decoy's block is at least the hidden
+	// payload's; the encoder pads the hidden block up to it.
+	block := max(groupBlock(hidden, capacity), groupBlock(decoy, capacity))
 	n := float64(w) * float64(h)
 	return layersPlan{
 		hiddenLen: hidden,

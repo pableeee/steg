@@ -51,7 +51,7 @@
 - **Configurable capacity vs. detectability** — `--bits-per-channel` (1–8 LSBs per channel) and `--channels` (1=R, 2=R+G, 3=R+G+B) let you trade off payload capacity against visual impact. At 1 bit/channel no pixel changes by more than ±1.
 - **`capacity` command** — prints tables of usable byte capacity for every (channels × bits-per-channel) combination for a given image, for the default and the `--deniable` layout.
 - **`test-visual` command** — generates carrier images filled to capacity at every encoding intensity for side-by-side visual comparison.
-- **`detect` command** — runs chi-square and RS steganalysis on any image and reports a per-channel verdict (`CLEAN` / `SUSPICIOUS` / `LIKELY_STEGO`).
+- **`detect` command** — runs chi-square and RS steganalysis on any image and reports a result per channel and an overall verdict (`NO_ALERT` / `SUSPICIOUS` / `LIKELY_STEGO`, or `INCONCLUSIVE` when no test could run). Both tests look for LSB replacement and do not see LSB matching, so `NO_ALERT` is not evidence of a clean image.
 - **`stegbench` benchmark** — measures how detectable LSB replacement, LSB matching and the real encoder are against a trained SPAM + FLD-ensemble detector, as well as chi-square and RS, over a corpus of cover images (see [Trained detector: `stegbench`](#trained-detector-stegbench)).
 - **Multiple image formats** — PNG, BMP, and TIFF are supported as both input and output.
 - **Parallel mode** — a worker-pool implementation (`-P`) spreads encode/decode across all available CPUs; on large images it is about 2.5–3.7× faster than the sequential path (see [Performance](#performance)).
@@ -316,36 +316,38 @@ steg detect -i image.png
 |---|---|---|
 | `--input_image` | `-i` | Image to analyse (PNG, BMP, TIFF) |
 
-Example output for a 1024×1536 photograph before encoding:
+Example output for a 1024×1536 photograph before encoding (the numbers were recorded with an earlier build, which printed `CLEAN` where the current one prints `NO_ALERT`):
 
 ```
 Chi-square analysis (p-value > 0.05 = suspicious):
-  R: χ²=454.94      df=127  p=0.0000  [CLEAN]
-  G: χ²=1583.51     df=115  p=0.0000  [CLEAN]
-  B: χ²=2274.04     df=80   p=0.0000  [CLEAN]
+  R: χ²=454.94      df=127  p=0.0000  [NO_ALERT]
+  G: χ²=1583.51     df=115  p=0.0000  [NO_ALERT]
+  B: χ²=2274.04     df=80   p=0.0000  [NO_ALERT]
 
 RS analysis (asymmetry < -0.02 = suspicious):
-  R: Rm=0.5196  Sm=0.4804  R-m=0.5241  S-m=0.4759  asymmetry=-0.0045  [CLEAN]
-  G: Rm=0.5206  Sm=0.4794  R-m=0.5223  S-m=0.4777  asymmetry=-0.0017  [CLEAN]
-  B: Rm=0.5191  Sm=0.4809  R-m=0.5246  S-m=0.4754  asymmetry=-0.0055  [CLEAN]
+  R: Rm=0.5196  Sm=0.4804  R-m=0.5241  S-m=0.4759  asymmetry=-0.0045  [NO_ALERT]
+  G: Rm=0.5206  Sm=0.4794  R-m=0.5223  S-m=0.4777  asymmetry=-0.0017  [NO_ALERT]
+  B: Rm=0.5191  Sm=0.4809  R-m=0.5246  S-m=0.4754  asymmetry=-0.0055  [NO_ALERT]
 
-Verdict: CLEAN
+Verdict: NO_ALERT (6 of 6 tests applicable)
+Both tests look for LSB replacement. They do not see LSB matching (steg's own output at 1 bit per channel): NO_ALERT is not evidence of a clean image.
 ```
 
-The same photograph after a default encode (3 channels, 1 bit/channel) of a 31-byte text file, recorded with the earlier 4 KiB padding floor, when about 0.6% of the pixels changed. The current encoder writes a 64-byte block, so only 260 pixels (0.0165%) change, each channel by at most ±1, and the verdict is still `CLEAN`:
+The same photograph after a default encode (3 channels, 1 bit/channel) of a 31-byte text file, recorded with the earlier 4 KiB padding floor, when about 0.6% of the pixels changed. The current encoder writes a 64-byte block, so only 260 pixels (0.0165%) change, each channel by at most ±1, and the verdict is still `NO_ALERT`:
 
 ```
 Chi-square analysis (p-value > 0.05 = suspicious):
-  R: χ²=453.74      df=127  p=0.0000  [CLEAN]
-  G: χ²=1595.36     df=115  p=0.0000  [CLEAN]
-  B: χ²=2263.58     df=80   p=0.0000  [CLEAN]
+  R: χ²=453.74      df=127  p=0.0000  [NO_ALERT]
+  G: χ²=1595.36     df=115  p=0.0000  [NO_ALERT]
+  B: χ²=2263.58     df=80   p=0.0000  [NO_ALERT]
 
 RS analysis (asymmetry < -0.02 = suspicious):
-  R: Rm=0.5195  Sm=0.4805  R-m=0.5242  S-m=0.4758  asymmetry=-0.0046  [CLEAN]
-  G: Rm=0.5205  Sm=0.4795  R-m=0.5222  S-m=0.4778  asymmetry=-0.0017  [CLEAN]
-  B: Rm=0.5191  Sm=0.4809  R-m=0.5245  S-m=0.4755  asymmetry=-0.0054  [CLEAN]
+  R: Rm=0.5195  Sm=0.4805  R-m=0.5242  S-m=0.4758  asymmetry=-0.0046  [NO_ALERT]
+  G: Rm=0.5205  Sm=0.4795  R-m=0.5222  S-m=0.4778  asymmetry=-0.0017  [NO_ALERT]
+  B: Rm=0.5191  Sm=0.4809  R-m=0.5245  S-m=0.4755  asymmetry=-0.0054  [NO_ALERT]
 
-Verdict: CLEAN
+Verdict: NO_ALERT (6 of 6 tests applicable)
+Both tests look for LSB replacement. They do not see LSB matching (steg's own output at 1 bit per channel): NO_ALERT is not evidence of a clean image.
 ```
 
 The ±1 directions are random, so the numbers vary slightly from one encode to the next. The previous encoder (LSB replacement, padding to the full carrier) and the current one on the same photograph:
@@ -354,14 +356,14 @@ The ±1 directions are random, so the numbers vary slightly from one encode to t
 |---|---|---|---|---|---|
 | previous | 31 B | 87.5% | 0.4973 / 0.2542 / 0.5285 | −0.0444 / −0.0445 / −0.0443 | `LIKELY_STEGO` |
 | previous | 589,768 B (full) | 87.5% | 0.6226 / 0.1330 / 0.9523 | −0.0432 / −0.0426 / −0.0431 | `LIKELY_STEGO` |
-| current | 31 B | 0.0165% | 0.0000 / 0.0000 / 0.0000 ¹ | −0.0047 / −0.0014 / −0.0057 ¹ | `CLEAN` |
-| current | 100,000 B | 19.4% | 0.0000 / 0.0000 / 0.0000 | −0.0041 / −0.0017 / −0.0053 | `CLEAN` |
-| current | 589,768 B (full) | 87.6% | 0.0000 / 0.0000 / 0.0000 | −0.0014 / +0.0014 / −0.0015 | `CLEAN` |
-| current, `-b 2` ¹ | 31 B | 0.35% | 0.0000 / 0.0000 / 0.0000 | −0.0046 / −0.0020 / −0.0056 | `CLEAN` |
+| current | 31 B | 0.0165% | 0.0000 / 0.0000 / 0.0000 ¹ | −0.0047 / −0.0014 / −0.0057 ¹ | `NO_ALERT` |
+| current | 100,000 B | 19.4% | 0.0000 / 0.0000 / 0.0000 | −0.0041 / −0.0017 / −0.0053 | `NO_ALERT` |
+| current | 589,768 B (full) | 87.6% | 0.0000 / 0.0000 / 0.0000 | −0.0014 / +0.0014 / −0.0015 | `NO_ALERT` |
+| current, `-b 2` ¹ | 31 B | 0.35% | 0.0000 / 0.0000 / 0.0000 | −0.0046 / −0.0020 / −0.0056 | `NO_ALERT` |
 
 ¹ Measured with the earlier 4 KiB padding floor (the 31 B row then changed 0.62% of the pixels); not re-measured with the 64-byte floor, under which fewer pixels change.
 
-A `CLEAN` verdict means these two tests found nothing, not that the image is undetectable; see [Steganalysis](#steganalysis). With 2 or more bits per channel the encoder still uses replacement, so a large payload at `-b 2` or above is flagged.
+A `NO_ALERT` verdict means these two tests found nothing, not that the image is clean or undetectable: both look for LSB replacement and do not see the LSB matching this tool uses at 1 bit per channel; see [Steganalysis](#steganalysis). A test that cannot run on a channel prints `N/A` and is left out of the count; if none can run the verdict is `INCONCLUSIVE`. With 2 or more bits per channel the encoder still uses replacement, so a large payload at `-b 2` or above is flagged.
 
 ### Example
 
@@ -419,14 +421,15 @@ steg decode -i received.jpeg -o msg.txt                       # a JPEG input is 
   clip to black or white are skipped by both sides instead.
 - **`--prepared` skips preparation.** It reuses a JPEG that was already
   prepared.
-- **Capacity is small.** About 84 bytes for a dark night photo, roughly
-  1-4 KB for typical photos (up to 3968 bytes at 1280 px). Photos with
+- **Capacity is small.** A very dark photo may hold only one short codeword
+  (up to 84 bytes); typical photos hold roughly 1-4 KB (up to 3968 bytes
+  at 1280 px). Photos with
   large near-black, near-white or saturated areas lose the most. On the
   darkest ones some passwords may still find no usable layout ("too few
   usable coefficients"): try another password or another photo.
 - **Short messages are cheap.** A message of up to 84 bytes goes into one
   shortened Reed-Solomon codeword sized to it: 4 size buckets (up to 4,
-  28, 60 and 84 bytes), about 315, 455, 680 and 850 changed coefficients.
+  28, 60 and 84 bytes), about 320, 460, 700 and 860 changed coefficients.
   The bucket also hides the exact length. Longer messages use full
   codewords, about 1,000 changes per 143 bytes.
 - **Some photos cannot carry anything.** On a photo whose textured areas
@@ -434,7 +437,8 @@ steg decode -i received.jpeg -o msg.txt                       # a JPEG input is 
   and the encoder fails with a clear error. `steg capacity` checks this
   with trial encodes and reports "no reliable capacity" for such photos.
   On the 10,000 BOSSbase test images (512 px, so smaller than a real
-  photo) 232 have no capacity.
+  photo) 232 had no capacity before the fallback for dark photos; about a
+  quarter of those now take a short message.
 - **It is easy to detect.** Against a trained detector (DCTR features, FLD
   ensemble, BOSSbase 512×512 grayscale, measured on the Python prototype
   with the v1 format, where every payload wrote a whole codeword of about
@@ -447,22 +451,22 @@ steg decode -i received.jpeg -o msg.txt                       # a JPEG input is 
   bytes), 0.03 at 25% (169 bytes). Since v3 the carrier's pixel range is
   left alone, which removes a simple histogram tell (P_E 0.19 with no
   payload at all; 0.50 now).
-  The copy the recipient gets is as detectable as the one sent. At 1280 px
+  The copy the recipient gets is as detectable as the one sent (measured
+  on the first prototype only; the current figures score the image as
+  sent). At 1280 px
   the same payload is spread over about 6× more coefficients, so short
   messages should be harder to detect (extrapolated, not measured).
   Details: ADR-004, "Detectability".
 - **What it does not have.** No deniable layers and no sender
   authentication.
-- **Tested against the real channel.** The coefficient changes the iPhone
-  made on 11 real passes (8 sends of mapped carriers, 3 of unmapped ones),
-  replayed on new encodes at 1 byte, 28, 60, 84 bytes and the real message
-  size (20 passwords each), decode 1,000 of 1,000 times
-  (`stegjpeg/replay_test.go`; ADR-004). Four v3 images (tests 19-22, from
-  33 to 1,004 bytes, one a dark night photo) were sent from an iPhone
-  and all decoded, the worst codeword using 7-21% of its error-correction
-  budget. Go-made images of earlier formats
-  survived real iPhone sends (v1: 1,500 bytes; v2: 59 bytes); images of
-  those formats (v1, v2) no longer decode.
+- **Tested against the real channel.** Recorded channel changes (the
+  coefficient differences between files as sent and as received, for
+  mapped and unmapped carriers), replayed on new encodes at 1 byte, 28,
+  60, 84 bytes and a longer message (20 passwords each), decode every time
+  (`stegjpeg/replay_test.go`; ADR-004). Images of the current format (v3)
+  were also checked on real sends and decoded, the worst codeword using
+  7-21% of its error-correction budget. Images of the earlier formats
+  (v1, v2) no longer decode.
 
 Format, threat model and the reason there is no public salt:
 [`docs/adr-004-jpeg-channel.md`](docs/adr-004-jpeg-channel.md).
@@ -487,14 +491,15 @@ steg decode -i downloaded_full.jpg -o file.bin                # recognised by it
 - **Capacity is 6,458 bytes**, whatever the picture and the password: the
   bits are the parities of the 70,357 high-frequency coefficients that
   Steam's pass leaves nearly untouched, under RS(255, 191).
-- **`encode` checks that it will survive.** It simulates Steam's
-  re-encoding and refuses to write an image that would not decode with
-  margin. That can happen with a payload near the limit on a picture with
+- **`encode` checks for clipping damage.** It simulates Steam's
+  re-encoding and refuses an image whose simulated copy does not decode or
+  needs more than half of the total error correction. The simulation does
+  not model the rest of Steam's encoder. That can happen with a payload near the limit on a picture with
   large saturated or pure black and white areas.
 - **It is not hidden from anyone who looks.** The carrier's histogram and
   coefficient parities give it away; only the password protects the
   content. No deniable layers, no sender authentication.
-- **Tested on real uploads**, downloaded again from the profile.
+- **Tested on real uploads.**
   Only the `_full.jpg` avatar works; the smaller sizes are resampled.
 
 Measurements and format: ADR-004, "Steam avatar channel".
@@ -580,11 +585,11 @@ go test ./steg/ -run '^$' -bench=BenchmarkDecodeBySize -benchtime=3s -benchmem
 - **Keystream uniqueness** — A fresh `crypto/rand` 16-byte salt is generated on every encode and stored in plaintext in the image header. Argon2id derives the cipher nonce from the password and this salt, so each encode produces a unique payload keystream even when the same password and carrier are reused.
 - **Pixel order** — The salt has to be found before any key exists, so the salt pixel positions are public by design: anyone can compute them from the image size and settings. Everything after them is placed by a Fisher-Yates shuffle keyed with Argon2id output, so recomputing the order for a guessed password costs a full KDF call (previously the order came from SHA-256 of the password, which made guesses cheap). With bounded padding the encoder writes only the stream prefix up to the end of the tag, so the pixels it touches are a pseudorandom subset spread over the whole image, and which subset depends on Argon2id output. Without the password an attacker cannot single out the pixels that carry data, only estimate how many there are. When the payload fills the carrier every pixel carries data and the order hides nothing about *where* it is.
 - **Deniability** (`--deniable`, `--decoy-input`) — in the grouped layout every image writes two streams of equal length into two disjoint pixel groups: payload plus chaff, or decoy plus hidden payload (padded to the decoy's length). An adversary given the decoy password can decode the decoy and compute which pixels it uses, but nothing in the format, the group choice, the layout or the amount written distinguishes "decoy plus hidden payload" from "single payload". Measured on BOSSbase, a whole-image detector, one that compares the public groups and one that holds the decoy password are all at P_E ≈ 0.50 for hidden payloads from 60 bytes to a whole group (see [ADR-002](docs/adr-002-deniable-layers.md#chaff-and-symmetric-layer-sizes)). The price: the decoy must be at least as large as the hidden payload, a single payload is detected against its cover like one of twice the rate, and whoever decodes the decoy sees that the image is in the grouped layout, which is not the default.
-- **Payload size** — padding to a power-of-two bucket hides the size only to within a factor of two: a 31-byte and a 60-byte payload look the same, a 61-byte one does not; so do a 3,000-byte and a 4,000-byte one, but not a 5,000-byte one. With the 64-byte floor small sizes fall into buckets of 64, 128, 256, … bytes, so below 4 KiB they are distinguishable in finer steps than when an earlier build padded everything up to 4,092 bytes to one 4 KiB block. The bucket length is encrypted, so reading it needs the password, but the number of changed pixels grows with the bucket, so a steganalyst who can estimate the embedding rate learns roughly which bucket was used. The previous full-carrier padding hid the size completely, at the cost of maximal disturbance.
+- **Payload size** — padding to a power-of-two bucket hides the size only to within about a factor of two. Every block holds the 4-byte length, the payload and room for a 16-byte sender tag, so the 64-byte floor block takes payloads of up to 44 bytes and the next blocks up to 108, 236, 492, 1,004, 2,028, 4,076, … bytes: a 31-byte and a 44-byte payload look the same, a 45-byte one does not; so do a 3,000-byte and a 4,000-byte one, but not a 5,000-byte one. With the 64-byte floor the blocks are 64, 128, 256, … bytes, so below 4 KiB sizes are distinguishable in finer steps than when an earlier build padded everything up to 4,092 bytes to one 4 KiB block. The bucket length is encrypted, so reading it needs the password, but the number of changed pixels grows with the bucket, so a steganalyst who can estimate the embedding rate learns roughly which bucket was used. The previous full-carrier padding hid the size completely, at the cost of maximal disturbance.
 
 ### What steg does not protect against
 
-- An attacker who has the original carrier can compare it pixel by pixel with the steg image and see exactly which pixels changed, and from their number the approximate payload bucket. With a decoy, such an attacker also sees changes outside the decoy's pixels, which proves the second layer exists.
+- An attacker who has the original carrier can compare it pixel by pixel with the steg image and see exactly which pixels changed, and from their number the approximate payload bucket. In the grouped layout such an attacker, given the decoy password, also sees changes outside the decoy's pixels. Every grouped image has them, as many as the decoy's own stream writes (a single payload's other group gets chaff of the same length), so they show the layout, not a second payload.
 - A default image offers no deniability: its payload's order spans the whole carrier, so there is no room for another.
 - Steganalysis beyond chi-square and RS. At 1 bit per channel LSB matching defeats both tests in `steg detect`, but a trained detector does not need them: on never-compressed grayscale images the SPAM + FLD ensemble in `steg/analysis` tells LSB-matching stegos at 0.1 bits per pixel from covers with an average error of 16% (P_E ≈ 0.16; 50% would be guessing), and stronger modern detectors exist (see [Trained detector: `stegbench`](#trained-detector-stegbench)). At 2–8 bits per channel the encoder uses replacement, which the built-in tests catch at high embedding rates.
 
@@ -781,8 +786,8 @@ Two GitHub Actions workflows:
 | Images from earlier builds | Low | The pixel order changed and there is no format version field; an older image fails to decode exactly as with a wrong password. Decode it with the binary that created it. Images in the full layout written by the build just before the grouped layout still decode. |
 | Grouped images need this build | Low | `--deniable` and `--decoy-input` write the grouped layout, which older builds cannot read: they only know the full layout and report a wrong password. Default images decode with both. |
 | Deniability is opt-in and its layout shows | Medium | The default layout is not deniable. `--deniable` halves the capacity, and whoever decodes a decoy learns the image is in the grouped layout, which was chosen on purpose; the image does not show whether a second payload exists, but the choice itself can be questioned. Using `--deniable` for all your images removes that tell. |
-| Chaff doubles the embedding rate | Medium | Before chaff, an adversary holding the decoy password used the untouched rest of the decoy's group as an in-image reference (P_E 0.41 at 60 bytes, 0.11 at 1 KiB). Chaff and symmetric layer sizes close that (P_E ≈ 0.50 at every size, 3,000 BOSSbase images), but every grouped image changes twice the pixels of a default one: cover-vs-stego P_E at 0.05 bpp is 0.15 against 0.21. The default layout does not pay this, and offers no deniability. Only three feature sets were measured. |
-| Statistical steganalysis | Medium | At 1 bit per channel the encoder uses LSB matching, which chi-square and RS analysis (the tests in `steg detect`) do not see: a 1024×1536 photo reads `CLEAN` even when filled to capacity. A trained detector does see it. On BOSSbase (never-compressed grayscale) the SPAM + FLD ensemble reaches P_E ≈ 0.22 at 0.05 bits per pixel and ≈ 0.16 at 0.1, the same as for replacement; a short message, at the 64-byte padding floor, is 0.0035 bits per pixel in a 512×512 single-channel carrier, where the real encoder measures P_E ≈ 0.46, but medium and large payloads are still caught (P_E ≈ 0.27 at 1 KiB, 0.15 at 4 KiB; see [`stegbench`](#trained-detector-stegbench)). Stronger detectors than SPAM exist, so these are upper bounds on how hard the output is to detect. Adaptive embedding ([Next steps](#next-steps)) is the answer. With 2–8 bits per channel the encoder uses replacement, and a large payload is flagged by the built-in tests. |
+| Chaff doubles the embedding rate | Medium | Before chaff, an adversary holding the decoy password used the untouched rest of the decoy's group as an in-image reference (P_E 0.41 at 60 bytes, 0.11 at 1 KiB). Chaff and symmetric layer sizes close that (P_E ≈ 0.50 at every size, 3,000 BOSSbase images), but every grouped image changes twice the pixels of a default one: cover-vs-stego P_E at a requested 0.05 bpp (the 2,048-byte block, 0.064 bpp written in the default layout) is 0.15 against 0.21 on the same 3,000 images. The default layout does not pay this, and offers no deniability. Only three feature sets were measured. |
+| Statistical steganalysis | Medium | At 1 bit per channel the encoder uses LSB matching, which chi-square and RS analysis (the tests in `steg detect`) do not see: a 1024×1536 photo reads `NO_ALERT` even when filled to capacity. A trained detector does see it. On BOSSbase (never-compressed grayscale) the SPAM + FLD ensemble reaches P_E ≈ 0.22 at 0.05 bits per pixel and ≈ 0.16 at 0.1, the same as for replacement; a short message, at the 64-byte padding floor, is 0.0035 bits per pixel in a 512×512 single-channel carrier, where the real encoder measures P_E ≈ 0.46, but medium and large payloads are still caught: P_E ≈ 0.27 for the 1,024-byte block (payloads up to 1,004 bytes) and ≈ 0.20 for the 2,048-byte block, the one a 1 KiB payload gets, on 10,000 BOSSbase images, and ≈ 0.15 for the 4,096-byte block (payloads up to 4,076 bytes) on 2,000 (see [`stegbench`](#trained-detector-stegbench)). Stronger detectors than SPAM exist, so these are upper bounds on how hard the output is to detect. Adaptive embedding ([Next steps](#next-steps)) is the answer. With 2–8 bits per channel the encoder uses replacement, and a large payload is flagged by the built-in tests. |
 | Payload size only bucketed | Low | The padded block is a power-of-two bucket of at least 64 bytes, so the payload size is hidden only to within a factor of two, also for small payloads (64, 128, 256, … rather than one 4 KiB block as in earlier builds). The bucket is encrypted, but the number of changed pixels grows with it, so an embedding-rate estimate reveals it roughly. A payload that fills the carrier hides its size completely. |
 | Sender tag: key-compromise impersonation | Medium | Whoever steals a recipient's SSH private key can forge sender tags that recipient accepts, as if from anyone. Inherent to static Diffie-Hellman authentication; protect the key as you would for SSH. |
 | Sender tag: no forward secrecy | Low | A later leak of either private key lets the holder forge tags between that pair, including for old images. Only authenticity is affected; confidentiality rests on the password. |
@@ -797,7 +802,7 @@ Two GitHub Actions workflows:
 
 ### Chi-square test
 
-Compares the histogram of pixel value pairs `(2k, 2k+1)` per channel. In a natural image these pairs are unequal; LSB replacement equalises them (LSB matching does not; see below). Only pairs that occur in the image count: the degrees of freedom are the number of occupied pairs minus one (shown as `df`), and the p-value is the exact chi-square upper tail. A high p-value (> 0.05) for a channel is flagged as suspicious. A channel with fewer than two occupied pairs is reported as `too few distinct values to test` and not flagged.
+Compares the histogram of pixel value pairs `(2k, 2k+1)` per channel. In a natural image these pairs are unequal; LSB replacement equalises them (LSB matching does not; see below). Only pairs that occur in the image count: the degrees of freedom are the number of occupied pairs minus one (shown as `df`), and the p-value is the exact chi-square upper tail. A high p-value (> 0.05) for a channel is flagged as suspicious. A channel with fewer than two occupied pairs is reported as `too few distinct values to test`, labelled `N/A`, and does not count toward the verdict.
 
 **Performance against LSB replacement:** correctly identifies which channels were written to; untouched channels stay at p ≈ 0.0000. On a channel fully overwritten by replacement the p-value is roughly uniform between 0 and 1, so each written channel falls below 0.05 about 5% of the time by chance. A full-capacity R+G+B replacement encode therefore reads `LIKELY_STEGO` most of the time (about 86% in our estimate) and `SUSPICIOUS` otherwise; RS analysis does not have this variance.
 
@@ -805,13 +810,13 @@ Compares the histogram of pixel value pairs `(2k, 2k+1)` per channel. In a natur
 
 ### RS analysis
 
-Measures local pixel smoothness using regular (`R`) and singular (`S`) group fractions under a positive (`Rm`, `Sm`) and a negative (`R-m`, `S-m`) flipping mask. In a clean photograph `Rm ≈ R-m`. LSB replacement pulls `Rm` down toward `Sm` while pushing `R-m` up, so the reported asymmetry `Rm − R-m` turns negative (Fridrich, Goljan, Du). A channel with asymmetry below `−0.02` is flagged as suspicious.
+Measures local pixel smoothness using regular (`R`) and singular (`S`) group fractions under a positive (`Rm`, `Sm`) and a negative (`R-m`, `S-m`) flipping mask. In a clean photograph `Rm ≈ R-m`. LSB replacement pulls `Rm` down toward `Sm` while pushing `R-m` up, so the reported asymmetry `Rm − R-m` turns negative (Fridrich, Goljan, Du). A channel with asymmetry below `−0.02` is flagged as suspicious. An image narrower than 4 pixels has no group to test: its channels are labelled `N/A` and do not count toward the verdict.
 
 **Performance against LSB replacement:** on a 1024×1536 photograph the clean channels measure −0.002 to −0.006, and the same photo after a full-capacity replacement encode (the previous encoder) measures −0.040 to −0.048. All three stego channels are flagged and none of the clean ones are.
 
 **Against this tool's output:** RS models the flipping pattern of replacement, and LSB matching does not produce it. At 1 bit per channel the asymmetry stays near the clean value for small and medium payloads (−0.0047 / −0.0014 / −0.0057 for a 31-byte payload on the photo above) and moves toward zero, not below −0.02, when the carrier is full (−0.0014 / +0.0014 / −0.0015). That shift is real but far from the threshold; a detector calibrated on the clean image might notice it, `steg detect` does not. At 2–8 bits per channel the encoder uses replacement and large payloads are flagged.
 
-Both tests remain useful as detectors of LSB replacement, which is what most simple steganography tools do. A `CLEAN` verdict on this tool's 1-bit output says only that these two tests found nothing; the trained detector below does see LSB matching.
+Both tests remain useful as detectors of LSB replacement, which is what most simple steganography tools do. A `NO_ALERT` verdict on this tool's 1-bit output says only that these two tests found nothing, which `steg detect` prints under the verdict; the trained detector below does see LSB matching.
 
 The RS statistic is noisier on small images (below roughly 512×512), where a clean channel can cross the threshold by chance. Images whose LSB plane is already artificial (for example, synthetic images with all-even values) can have a large clean asymmetry and are not a meaningful baseline.
 
@@ -819,11 +824,14 @@ The RS statistic is noisier on small images (below roughly 512×512), where a cl
 
 | Suspicious count | Verdict |
 |---|---|
-| 0 | `CLEAN` |
+| no test could run (n = 0) | `INCONCLUSIVE` |
+| 0 | `NO_ALERT` |
 | 1 – (n−1) | `SUSPICIOUS` |
 | all n | `LIKELY_STEGO` |
 
-`n` = number of test×channel combinations (6 for a 3-channel image).
+With fewer than 6 applicable tests the verdict rests on less evidence: a narrow or flat clean image can read `LIKELY_STEGO`.
+
+`n` = number of test×channel combinations that could run, printed next to the verdict (`6 of 6 tests applicable` for an ordinary 3-channel image). Results labelled `N/A` are not in `n`. `NO_ALERT` describes the two tests, not the image.
 
 ### Trained detector: `stegbench`
 
@@ -881,7 +889,7 @@ The real encoder matches the simulation. With the earlier 4 KiB floor, on 500 im
 1. **Chi-square and RS are blind to LSB matching.** Chi-square flags no matching stego at any rate; RS flags 2–7.5% of them, against 1.9% of covers. RS does catch replacement from 0.1 bpp (76% of stegos, 95% at 0.2).
 2. **Against the trained detector, matching is no better than replacement at low rates.** At 0.05 and 0.1 bpp P_E is about 0.22 and 0.16 for both. Matching helps only from 0.2 bpp up (0.10 vs 0.08 at 0.2, 0.016 vs 0.004 at 1). Its benefit is against the simple tests, not against a modern detector.
 3. **The embedding rate dominates.** P_E for matching goes 0.43 at 0.005 bpp, 0.38 at 0.01, 0.32 at 0.02, 0.22 at 0.05.
-4. **The bounded-padding floor mattered.** The original 4 KiB minimum block was 0.127 bpp in a 512×512 single-channel carrier, where P_E was about 0.15: caught most of the time, however short the message. The floor is now 64 bytes, 0.0035 bpp for a short message in the same carrier, where P_E is about 0.45–0.46 (see [Next steps](#done-lower-the-padding-floor)). Medium and large payloads are still detected: P_E 0.27 at 1 KiB, 0.15 at 4 KiB. In a 1024×1536 colour image with 3 channels a short message is now about 0.0002 bits per channel value (it was about 0.007 with the 4 KiB floor). That comparison is only indicative: a detector that uses the correlation between colour channels, a different cover source and any JPEG history in the carrier all change the picture.
+4. **The bounded-padding floor mattered.** The original 4 KiB minimum block was 0.127 bpp in a 512×512 single-channel carrier, where P_E was about 0.15: caught most of the time, however short the message. The floor is now 64 bytes, 0.0035 bpp for a short message in the same carrier, where P_E is about 0.45–0.46 (see [Next steps](#done-lower-the-padding-floor)). Medium and large payloads are still detected. The figures go by block, not by payload: P_E 0.27 for the 1,024-byte block (payloads of 493 to 1,004 bytes) and 0.20 for the 2,048-byte block (1,005 to 2,028 bytes, which includes a 1 KiB file), both on 10,000 BOSSbase images; 0.15 for the 4,096-byte block (2,029 to 4,076 bytes) on 2,000 images. A 4 KiB file is written as an 8,192-byte block (0.25 bpp), where the real encoder measured about 0.10 on 3,000 BOSSbase images (the 0.2 row of the single-payload table in [ADR-002](docs/adr-002-deniable-layers.md#chaff-and-symmetric-layer-sizes)). In a 1024×1536 colour image with 3 channels a short message is now about 0.0002 bits per channel value (it was about 0.007 with the 4 KiB floor). That comparison is only indicative: a detector that uses the correlation between colour channels, a different cover source and any JPEG history in the carrier all change the picture.
 
 **Caveats.** BOSSbase is never-compressed, the easiest setting for the detector. The detector is trained on the same cover source and the same rate it is tested on, an idealised attacker. SPAM dates from 2010; stronger detectors (rich models such as SRM, convolutional networks) exist. The P_E values above are therefore an upper bound on how hard the output is to detect, not a guarantee.
 
@@ -894,8 +902,10 @@ The cover-vs-stego numbers above answer "is there a payload?". Deniability needs
 
 ```bash
 go run ./cmd/stegbench -dir ~/datasets/bossbase/extracted/BOSSbase_1.01 -layers
-go run ./cmd/stegbench -dir ~/datasets/bossbase/extracted/BOSSbase_1.01 -layers -decoy 40 -hidden 44,236,1004,4076,max
+go run ./cmd/stegbench -dir ~/datasets/bossbase/extracted/BOSSbase_1.01 -layers -decoy match -hidden 44,236,1004,4076,max
 ```
+
+The two commands are the same run with the defaults spelled out. `-decoy match` gives each row a decoy of the hidden payload's size; the 40-byte decoy of the results below is rejected now for every hidden payload above 44 bytes, because the decoy's block must be at least the hidden payload's.
 
 The results below used `-hidden 60,252,1020,4092,max`: the largest payloads of the 64-, 256-, 1024- and 4096-byte blocks then. Every block now keeps room for a sender tag, so the same blocks hold 44, 236, 1004 and 4076 bytes, the current default.
 
@@ -978,7 +988,8 @@ channel the encoder still uses replacement.
 
 **Measured effect:** on `dude.png` filled to capacity, chi-square p went from
 0.62 / 0.13 / 0.95 to 0.0000 on every channel, and RS asymmetry from about
-−0.043 to between −0.0015 and +0.0014: `LIKELY_STEGO` became `CLEAN`.
+−0.043 to between −0.0015 and +0.0014: `LIKELY_STEGO` became `NO_ALERT` (labelled
+`CLEAN` at the time).
 
 ### Done: Bounded padding
 
@@ -1037,15 +1048,18 @@ The real encoder agrees (2,000 images, `tool` vs simulation: 0.4597 vs
 detector went from being right about 85% of the time to about 54%. In
 `dude.png`, measured side by side, a 31-byte text now changes 260 pixels
 (0.0165%) instead of 9,682 (0.62%), and a 1,000-byte payload, now in the
-1024 bucket, 2,502 (0.16%); `steg detect` still reads `CLEAN`.
+1024 bucket, 2,502 (0.16%); `steg detect` still reads `NO_ALERT`.
 
 The cost is size-hiding: below 4 KiB payload sizes now fall into buckets of
 64, 128, 256, … bytes instead of all sharing one 4 KiB block. The bucket is
 encrypted, and what an observer could estimate is the amount of change in the
 image, which at these rates is hard to measure, but it is a real reduction.
-Medium and large payloads are still detected (P_E 0.27 at 1 KiB, 0.15 at
-4 KiB); BOSSbase is the easy case for the detector, and SPAM
-is from 2010.
+Medium and large payloads are still detected. In the table above (10,000
+BOSSbase images, the last row 2,000), the 1,024-byte block (payloads up to
+1,004 bytes) is at P_E 0.27, the 2,048-byte block, which is the one a 1 KiB
+payload gets, at 0.20, and the 4,096-byte block (payloads up to 4,076 bytes)
+at 0.15. BOSSbase is the easy case for the
+detector, and SPAM is from 2010.
 
 ### Done: Deniable layers (grouped layout)
 
@@ -1071,12 +1085,24 @@ same rate it is as detectable as replacement up to 0.1 bpp. Adaptive
 embedding attacks the other factor, how visible each change is. Syndrome-trellis
 codes (STC) carry the same message with fewer changes per bit, and a cost
 function places those changes in noisy, textured regions instead of smooth
-ones such as sky or walls. The decoder must reconstruct the same selection
-without knowing the payload, so the costs have to be computed from bits that
-are never modified (typically the upper seven bits of each channel), and the
-on-image format changes. It is the way to improve P_E at medium rates, where
-the lower floor does not help, and it is a much larger change than the floor
-was.
+ones such as sky or walls.
+
+The decoder does not need the costs. With syndrome coding the message is the
+syndrome of the carrier's LSBs along the keyed order, under a parity-check
+matrix that both sides build from public parameters and the stream length.
+Only the encoder's search uses the costs, so they can be computed from the
+whole cover, changes stay ±1, and samples that should not change can be given
+a prohibitive cost without telling the decoder. (No bit plane is left
+unmodified anyway: a ±1 change alters the upper seven bits about half the
+time.)
+
+What changes is the on-image format. The code parameters become part of it.
+The decoder has to learn the stream length before it can build the matrix (a
+fixed-rate header, or one try per padding bucket with the HMAC deciding). The
+gain shrinks as the carrier fills and is zero at one bit per sample. A ternary
+(±1) code makes the decoder read two bit planes. It is the way to improve P_E
+at medium rates, where the lower floor does not help, and it is a much larger
+change than the floor was.
 
 ### 2. Close the loop with `detect`
 

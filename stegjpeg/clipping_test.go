@@ -12,7 +12,7 @@ import (
 
 // TestClippingCarriers runs on prepared carriers near the clipping limit:
 // set STEGJPEG_CLIP_COVERS to a glob (for instance the BOSSbase covers on
-// which wa.py's encoder refused a 1-byte payload). On such carriers every
+// which the prototype's encoder refused a 1-byte payload). On such carriers every
 // payload writes a whole codeword, and the blocks its changes leave clipping
 // can take every configuration away. Encode must then say so (ErrClipping),
 // not claim the payload is too large; and a

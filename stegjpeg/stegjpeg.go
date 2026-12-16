@@ -1,8 +1,8 @@
 // Package stegjpeg hides an encrypted payload in the quantized luma DCT
 // coefficients of a JPEG so that it survives recompression by a messaging
 // channel; it targets WhatsApp on iPhone (resize to <= 1280 px, IJG quality
-// 75, 4:2:0). It is the Go port of the prototype in steg-channel-test
-// (proto/wa.py). Format and threat model: docs/adr-004-jpeg-channel.md.
+// 75, 4:2:0). It is the Go port of an earlier Python prototype. Format and
+// threat model: docs/adr-004-jpeg-channel.md.
 //
 // Experimental: the format may change, a trained detector finds it (see
 // "Detectability" in the ADR), and there are no deniable layers or sender
@@ -388,6 +388,17 @@ func embed(carrier *jpegdct.Image, k keys, frame []byte, payloadLen int, seed [3
 			LostBits: st.lost, JunkMCUs: len(junk), MCUs: len(wet), Attempts: attempt + 1}
 		if settled {
 			info.WetMCUs = countTrue(wet)
+			// st.changed counts this pass only; the junk MCUs keep the
+			// changes of the attempt that made them clip, so count what
+			// really differs from the carrier.
+			info.Changed = 0
+			for bi := range y {
+				for c := range y[bi] {
+					if y[bi][c] != y0[bi][c] {
+						info.Changed++
+					}
+				}
+			}
 			stego.Components[0].Blocks = y
 			return stego, info, nil
 		}

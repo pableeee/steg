@@ -20,6 +20,7 @@ import (
 	"image"
 	_ "image/png"
 	"os"
+	"strings"
 
 	"github.com/pableeee/steg/steg/analysis"
 )
@@ -68,42 +69,67 @@ func printReport(r report) {
 
 	fmt.Println("\n--- Chi-Square Test (high p = LSB pairs too uniform) ---")
 	for _, c := range r.result.ChiSquare {
+		if c.DF < 1 {
+			fmt.Printf("  Channel %s: too few distinct values to test  <- N/A\n", c.Channel)
+			continue
+		}
 		fmt.Printf("  Channel %s: χ²=%10.2f  p=%.4f%s\n", c.Channel, c.ChiSq, c.PValue, flag(c.Suspicious))
 	}
 
 	fmt.Println("\n--- RS Analysis (negative asym = embedding signature) ---")
 	for _, s := range r.result.RS {
+		if s.Groups == 0 {
+			fmt.Printf("  Channel %s: image narrower than 4 pixels, no groups to test  <- N/A\n", s.Channel)
+			continue
+		}
 		fmt.Printf("  Channel %s: Rm=%.4f  Rnm=%.4f  Sm=%.4f  Snm=%.4f  asym=%+.4f%s\n",
 			s.Channel, s.Rm, s.Rnm, s.Sm, s.Snm, s.Asymmetry, flag(s.Suspicious))
 	}
 
-	hits, total := suspiciousCount(r.result)
-	fmt.Printf("\n--- Verdict: %s (%d/%d tests suspicious) ---\n", r.result.Verdict, hits, total)
+	fmt.Printf("\n--- Verdict: %s ---\n", verdictLine(r.result))
+	fmt.Println("Both tests look for LSB replacement and do not see LSB matching: NO_ALERT is not evidence of a clean image.")
 }
 
 // printComparison prints one row per image: chi-square p-values and RS
-// asymmetries per channel, and the verdict.
+// asymmetries per channel (n/a where the test could not run), and the verdict.
 func printComparison(reports []report) {
 	fmt.Printf("\n=== Comparison ===\n\n")
 	const row = "%-32s  %-24s  %-25s  %s\n"
 	fmt.Printf(row, "image", "chi-square p (R/G/B)", "RS asym (R/G/B)", "verdict")
 	for _, r := range reports {
-		var p, a [3]float64
-		for i, c := range r.result.ChiSquare {
-			p[i] = c.PValue
+		var p, a []string
+		for _, c := range r.result.ChiSquare {
+			if c.DF < 1 {
+				p = append(p, "n/a")
+				continue
+			}
+			p = append(p, fmt.Sprintf("%.4f", c.PValue))
 		}
-		for i, s := range r.result.RS {
-			a[i] = s.Asymmetry
+		for _, s := range r.result.RS {
+			if s.Groups == 0 {
+				a = append(a, "n/a")
+				continue
+			}
+			a = append(a, fmt.Sprintf("%+.4f", s.Asymmetry))
 		}
-		hits, total := suspiciousCount(r.result)
-		fmt.Printf(row, r.path,
-			fmt.Sprintf("%.4f / %.4f / %.4f", p[0], p[1], p[2]),
-			fmt.Sprintf("%+.4f / %+.4f / %+.4f", a[0], a[1], a[2]),
-			fmt.Sprintf("%s (%d/%d)", r.result.Verdict, hits, total))
+		hits, applicable, total := suspiciousCount(r.result)
+		fmt.Printf(row, r.path, strings.Join(p, " / "), strings.Join(a, " / "),
+			fmt.Sprintf("%s (%d/%d of %d)", r.result.Verdict, hits, applicable, total))
 	}
 }
 
-func suspiciousCount(res analysis.Result) (hits, total int) {
+// verdictLine is the verdict with its counts: flags over the tests that could
+// run, and how many of all tests those are.
+func verdictLine(res analysis.Result) string {
+	hits, applicable, total := suspiciousCount(res)
+	return fmt.Sprintf("%s (%d/%d applicable tests suspicious; %d of %d tests applicable)",
+		res.Verdict, hits, applicable, applicable, total)
+}
+
+// suspiciousCount returns the flagged results, the results that could be
+// evaluated (analysis.Result.Applicable) and the number of results. A result
+// that could not be evaluated is never flagged, so hits <= applicable.
+func suspiciousCount(res analysis.Result) (hits, applicable, total int) {
 	for _, c := range res.ChiSquare {
 		if c.Suspicious {
 			hits++
@@ -114,7 +140,7 @@ func suspiciousCount(res analysis.Result) (hits, total int) {
 			hits++
 		}
 	}
-	return hits, len(res.ChiSquare) + len(res.RS)
+	return hits, res.Applicable, len(res.ChiSquare) + len(res.RS)
 }
 
 func flag(suspicious bool) string {
